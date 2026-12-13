@@ -410,8 +410,8 @@ tools/test-graph/tests/run-local-checks.sh
 - [ ] Compute the diff from `built-from`; fall back when shallow fetch cannot resolve it.
 - [ ] Define and test the failure policy (all planned runs execute; gate fails on any failure).
 - [ ] Aggregate results.
-- [ ] Preserve full-suite fallback.
-- [ ] Preserve baseline index retrieval.
+- [x] Preserve full-suite fallback.
+- [x] Preserve baseline index retrieval.
 - [ ] Preserve incremental index maintenance.
 - [ ] Publish execution metrics.
 - [ ] Add workflow-level timeouts.

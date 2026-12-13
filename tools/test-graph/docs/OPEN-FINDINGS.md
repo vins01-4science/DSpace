@@ -48,7 +48,11 @@ unverified), `UNVERIFIED`.
   metrics" code block was not edited (it still omits average test duration and
   regression escape rate), but its task lines cover the selection ratio and
   recall bound.
-- **Residual:** nothing publishes the report yet (no CI integration, no artifact).
+- **Residual (2026-12-13):** nothing publishes the report yet (no CI
+  integration, no metrics artifact; `test-affected.yml` uploads only
+  `execution-plan` and `affected-tests`), and `MavenTestRunner` returns
+  `durationMs = 0` for DONE/SKIPPED results (`MavenTestRunner.java:212-213`),
+  so AC09 durations are not real.
 - **Owner milestone:** M5.
 - **Status:** **FIXED** in the M5 implementation (2026-12-13). See
   `TRACEABILITY.md` §2.
@@ -85,7 +89,8 @@ unverified), `UNVERIFIED`.
   checkboxes are updated; the gate items remain `[ ]`.
 - **Owner milestone:** M0/M1.
 - **Status:** OPEN. Either the M0 items need closing/updating or the M1–M6 work
-  needs a documented exception.
+  needs a documented exception. Re-verified 2026-12-13: PLAN M0 L68-L72 are all
+  still `[ ]` (see `TRACEABILITY.md` §6).
 
 ### MF-06 — P2: AC01 has no explicit compatibility test
 
@@ -149,7 +154,7 @@ unverified), `UNVERIFIED`.
     `oversizedReportIsFailedWithoutParsingIt`,
     `moduleEscapingTheProjectRootIsRejectedBeforePurging`),
     `WaveExecutorTest`, `TestExecutionTaskTest`.
-- **Residual:** the scheduler is **not wired** into `affected.sh` or the CI gate; the gate keeps its own per-FQCN report assertion (`test-affected.yml` S4 block), so the PR gate's false-green protection is unchanged by this fix.
+- **Residual:** the scheduler is **not wired** into `affected.sh` or the CI gate (MF-15); the gate keeps its own per-FQCN report assertion (`test-affected.yml` S4 block), so the PR gate's false-green protection is unchanged by this fix.
 - **Owner milestone:** M2 (execution).
 - **Status:** **FIXED-IN-TREE** (scheduler, 2026-12-13). Residual: not wired into the PR gate.
 
@@ -278,6 +283,74 @@ unverified), `UNVERIFIED`.
 - **Status:** **FIXED** (external setting, 2026-12-13). Residual: the
   repository-admin bypass still allows a self-merge for the sole owner.
 
+### MF-15 — P1: The execution plan has no consumer
+
+- **Evidence (2026-12-13, at code tip `e28495bc508`):** `test-affected.yml:206-340`
+  generates `execution-plan.json` behind `TEST_GRAPH_PLAN` (default `'false'`,
+  `:42`) and uploads it as the `execution-plan` artifact; the run arms at
+  `:343-439` still execute from `ut.csv`/`it.csv`. Nothing reads the artifact:
+  a grep for `execution-plan` in `.github/workflows/` only finds the writer and
+  the uploader. `MavenRunnerAdapter`, `MavenTestRunner`, `WaveExecutor` and
+  `SpeculativeScheduler` are referenced only inside
+  `src/.../scheduler/` and its tests.
+- **Why it matters:** every M1/M2/M4/M5 execution primitive is production-dead,
+  so the PR gate is unchanged and AC04/§4.6-2/§10-PR4 are not met despite 344
+  green unit tests. This is the residual of MF-09 taken one level up.
+- **Owner milestone:** M6 L408 (consumer), M2 (runner).
+- **Status:** **OPEN.**
+
+### MF-16 — P1: The PR gate diffs from the PR base, not from the index `built-from`
+
+- **Evidence:** `test-affected.yml:179-183` sets
+  `BASE_SHA="${{ github.event.pull_request.base.sha }}"`, and `:270`/`:361`
+  diff `$BASE_SHA...$HEAD_SHA`. `built-from.txt` is only validated for
+  existence, 40-hex shape and ancestry (`:96-124`). SPEC §13.1 requires the
+  baseline diff to start from the index's `built-from` commit, with a fallback
+  when the shallow fetch cannot resolve it; PLAN M6 L410 is unticked.
+- **Why it matters:** when the index was built from an older commit than the PR
+  base, the changes between `built-from` and the base are not analyzed, which
+  can under-select tests. Conversely a stale index is silently trusted.
+- **Owner milestone:** M6.
+- **Status:** **OPEN.**
+
+### MF-17 — P1: The §13.1 failure policy exists only in scheduler code
+
+- **Evidence:** `WaveExecutor` (M2) keeps executing groups after a failure and
+  `SpeculativeScheduler` never cancels running groups (covered by scheduler
+  tests); but the executable gate (`test-affected.yml:343-439`) is one Maven
+  invocation per arm, with no result aggregation and no "all planned runs still
+  execute; the gate fails if any run fails" policy. SPEC §13.1; PLAN M6 L411.
+- **Why it matters:** the policy that protects a partially failed selective run
+  is untested in the path that actually decides the PR.
+- **Owner milestone:** M6.
+- **Status:** **OPEN.**
+
+### MF-18 — P2: `gate-integrity` does not validate index or plan provenance
+
+- **Evidence:** `gate-integrity.yml:28-60` only rejects PRs whose file list
+  touches protected paths (`.github/`, `tools/`, `dspace-test-trace/`,
+  `pom.xml`). Index provenance (`built-from` 40-hex + ancestry) is checked
+  inline in `test-affected.yml:96-124`; no artifact provenance check exists in
+  `gate-integrity`. SPEC §13.1-TRUST; PLAN M6 L409 and the `gate-integrity.yml`
+  note in PLAN §9.
+- **Why it matters:** defense in depth: if the inline check regresses, the gate
+  that is meant to certify the pipeline does not notice.
+- **Owner milestone:** M6.
+- **Status:** **OPEN.**
+
+### MF-19 — P2: M3 history and risk scoring never reach scheduling
+
+- **Evidence:** `TestHistoryRepository`, `RiskScorer`, `PriorityCalculator` and
+  `FlakyTestAnalyzer` are referenced only within `scheduler/` and its tests;
+  `SpeculativeScheduler`/`WaveExecutor` never call them. `PriorityCalculator`
+  implements `P(failure) * impact / max(duration, minDuration)`, not the
+  SPEC §5.3 `Risk / max(Duration, min_duration)`. PLAN M3 L252 and DoD L283 are
+  unticked.
+- **Why it matters:** Phase 2 prioritisation is delivered as isolated
+  primitives, so historical data cannot influence execution order.
+- **Owner milestone:** M3.
+- **Status:** **OPEN** (Phase 2; no CI behavior yet).
+
 ---
 
 ## Closed findings (deduplicated from ROUND3/ROUND4)
@@ -338,10 +411,16 @@ modified by this reconciliation; `PLAN.md` changed only in checkbox lines.
 | S1 enforcement bypass | Ruleset `23280515` now requires `gate-integrity` + `affected-tests`, 1 approval and code-owner review, but repository admins bypass with `bypass_mode: always` (read 2026-12-13) | Decide whether the admin bypass is acceptable with a single owner, or require a second reviewer |
 | `gate-integrity` startup root cause | `pull_request_target` workflows startup-failed with 0 jobs for hours, then resumed after a user intervention on 2026-12-13; the cause is unknown | Root-cause it if the startup failure recurs (MF-13) |
 | Landing the branch | Push of the earlier snapshot is verified (tip `9d7ce0099f3`); the M4/M5/M6 merges at `e28495bc508` were not re-checked against the remote, and merging the real branch PR under the ruleset is not verified | Push the merged branch, open the real PR and merge (self-approval rules included) |
-| CI timings, first feedback, fallback frequency | Measured: baseline rebuild ~16 min, Tooling checks 2m9s/3m21s, selective Test Affected 4m31s (PR #26), full-reactor fallback 40:59 min (PR #25, run `49114358378`). Merge-patch timing and fallback frequency are still missing | Run merge-patch and collect fallback frequency across PR runs in `BASELINE.md` §7 |
+| CI timings, first feedback, fallback frequency | Measured: baseline rebuild ~16 min, Tooling checks 2m9s/3m21s, selective Test Affected 4m31s (PR #26), selective IT 4m53s (PR #29), full-reactor fallback 40:59 min (PR #25, run `49114358378`). Merge-patch timing and fallback frequency are still missing (gap analysis 2026-12-13) | Run merge-patch and collect fallback frequency across PR runs in `BASELINE.md` §7 |
 | Artifact-size impact | The format-v1 artifact is 2.78× the legacy size (51.7 vs 18.6 MB); transfer time and quota impact were not measured | Measure upload/download time and confirm the retention policy |
-| Recall / selection-ratio baseline | Needs the replay harness (M5) and full-suite results | Build the M5 replay harness |
+| Recall / selection-ratio baseline | No replay harness (M5 L346), no shadow job (L351), no corpus execution; the 99% Clopper-Pearson bound (§13-QG5) is therefore unmeasured | Build the harness, replay `CorpusManifest` entries, publish the report |
+| Plan-driven execution | `execution-plan.json` is uploaded but never read (MF-15); `MavenRunnerAdapter`/`MavenTestRunner`/`WaveExecutor` have no production caller | Wire the plan into `test-affected.yml` and run one module/type through Surefire/Failsafe |
+| PR gate diff base | The gate diffs `base...head` from the PR base, not the index `built-from` (MF-16) | Change the diff base and test the shallow-fetch fallback |
+| §13.1 failure policy in CI | Implemented only in scheduler code (MF-17) | Aggregate planned runs in the gate and test "all runs execute, gate fails on any failure" |
+| Index provenance in `gate-integrity` | `gate-integrity` only guards protected paths (MF-18) | Add artifact provenance validation or document why the inline check is sufficient |
+| M3 scheduling integration | History/risk/priority are never called by the scheduler (MF-19) | Wire them into candidate ranking and the plan |
+| Metrics publication | No metrics artifact is produced and durations are 0 (MF-02 residual) | Publish the `MetricsReport` JSON from real runs |
 | Live M6 plan artifact | The `TEST_GRAPH_PLAN` flag is default-off and has not been enabled on a real PR; the plan step is covered only by the AC01/AC02 harness probes and `PlanCommandTest` | Enable the flag on a throwaway PR and audit the uploaded `execution-plan` artifact |
-| M4/M5 integration | `WorkerPool`/`ResourceLockManager`/`MetricsCollector`/`ShadowComparison` exist with unit tests but are not referenced by `SpeculativeScheduler`/`WaveExecutor`/`affected.sh` | Wire them into the scheduler/pipeline and verify end to end |
+| M4/M5 integration | `WorkerPool`/`ResourceLockManager`/`MetricsCollector`/`ShadowComparison` are unreferenced outside their packages; M4 L298/L301-L302/L304 and DoD L329, M5 L346/L349-L351 are open | Wire them into the scheduler/pipeline and verify end to end |
 | Test-class counts (210 UT / 305 IT) | Not re-measured during this pass | Re-run `split-tests.sh` per module |
 | Harness concurrency safety | Running the three harnesses at the same time produced one `R2 affected.sh run crashed`; run alone, `run-local-checks.sh` passes | Reproduce and fix, or document that the harnesses must run sequentially |

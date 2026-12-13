@@ -5,9 +5,10 @@
   vins01-4science/DSpace). The branch's upstream is
   `vins-fork/task/test-class-graph-phase0`, i.e. the
   `vins01-4science/DSpace` identity named in `PLAN.md`.
-- **Branch:** `task/test-class-graph-phase0` at local HEAD `e28495bc508`
-  (2026-12-13), which merges the M2/M4/M5/M6 feature branches.
-- **Baseline:** HEAD `e28495bc508` (2026-12-13).
+- **Branch:** `task/test-class-graph-phase0` at code tip `e28495bc508`
+  (2026-12-13), which merges the M2/M4/M5/M6 feature branches; the verified gap
+  rows in §5-§6 were added on later documentation commits.
+- **Baseline:** code tip `e28495bc508` (2026-12-13).
 - **Sources:** `SPEC.md` (§8, §11, §12), `PLAN.md` (M0–M6, §10 Testing
   Strategy), `BASELINE.md`, `STATUS.md`, `VALIDATION-PROTOCOL.md`,
   `tools/test-graph/tests/run-local-checks.sh`, `run-index-checks.sh`,
@@ -139,4 +140,110 @@ existing milestone task):
    PLAN-text update (MF-02 residual).
 4. ~~Per-class Surefire/Failsafe verdicts in the scheduler~~ → delivered by
    `MavenTestRunner` (M2, MF-09); residual: wire it into `affected.sh`/the CI
-   gate.
+   gate (MF-15).
+
+---
+
+## 5. Verified gap rows (2026-12-13)
+
+Only SPEC requirements/ACs whose verified status is **PARTIAL** or **MISSING**
+are listed. Status comes from the gap analysis checked against the tree, not
+from the other docs; PLAN tasks are cited by `PLAN.md` line number. A DONE row
+(e.g. §4.3-PLAN, §7-SQLITE, §11-PR-DEF, AC01-AC03, AC11) is omitted.
+
+### 5.1 SPEC §2-§3 (objectives, phase gate)
+
+| SPEC ID | PLAN task / milestone | Status | What is missing |
+| --- | --- | --- | --- |
+| §2-F2 | M1 L105, M6 | **PARTIAL** | No Maven module dependency analysis (only sibling `pom.xml` discovery for package prefixes); module identity is not carried by TestGraph. |
+| §2-F5 | M2 L179-L182 | **PARTIAL** | Speculative scheduler exists, but no fast/deep/risk-enrichment selection pipeline, no async analysis orchestration, no CI integration. |
+| §2-F6 | M4 L295-L304, M6 | **PARTIAL** | Worker pool/resource primitives are unused by the scheduler; the gate is one Maven invocation, with no concurrent test groups. |
+| §2-F7 | M3, M2 L181 | **PARTIAL** | History/risk/priority never reach scheduling; `PriorityCalculator` uses `P(failure)*impact`, not SPEC §5.3. |
+| §2-F9 | M5 L339-L344 | **PARTIAL** | No measurement in CI and no savings metric. |
+| §2-NF1 | M6 L406-L407 | **PARTIAL** | AC01 probe passes locally; no live flag-off CI run. |
+| §2-NF5 | M6 | **PARTIAL** | Execution is still legacy; no reproducibility check. |
+| §2-NF7 | M5, M6 L416 | **PARTIAL** | No selection reasons, durations or metrics published; only the plan and affected-list artifacts exist. |
+| §3-P1 | M1, M5, M6 | **PARTIAL** | Plan-driven execution and shadow validation of Phase 1 are absent. |
+| §3-GATE | M0 L68-L72, M5 | **MISSING** | No M0 measurements, shadow results or savings target. |
+| §3-P2 | M2, M3, M4 | **PARTIAL** | Phase 2 primitives exist but none is integrated into the pipeline. |
+
+### 5.2 SPEC §4-§8 (architecture, algorithms, Maven, data model, Spring)
+
+| SPEC ID | PLAN task / milestone | Status | What is missing |
+| --- | --- | --- | --- |
+| §4.1-MD | M1 | **MISSING** | No Maven module dependency model or edges in TestGraph. |
+| §4.2-TM | M1 L105 | **PARTIAL** | Module is not in the index or TestGraph output; the plan step re-derives it with `find`. |
+| §4.2-HIST | M3 | **PARTIAL** | History repository not integrated; retention is caller-owned. |
+| §4.2-RES | M4 | **PARTIAL** | Resource descriptors/locks not integrated. |
+| §4.4-EXEC | M2 L187-L188, M6 L408 | **PARTIAL** | `MavenRunnerAdapter`/`MavenTestRunner`/`WaveExecutor` have no production caller. |
+| §4.4-MONO | M2 | **PARTIAL** | `CandidateMerger` tested; no CI integration (Phase 2). |
+| §4.5-REP | M5, M6 L416 | **PARTIAL** | No report is produced from a real run or published. |
+| §4.6-1 | M1 L105 | **PARTIAL** | Module comes from the workflow, not from TestGraph. |
+| §4.6-2 | M6 L408 | **MISSING** | CI still derives Maven filters from `ut.csv`/`it.csv`, not from the plan. |
+| §5.2-RISK | M3 | **PARTIAL** | Not integrated; the service-criticality data source is undecided. |
+| §5.3-PRIO | M3 | **PARTIAL** | Formula differs from the SPEC; unused. |
+| §5.4-FB | M1, M6 | **PARTIAL** | Dependency-analysis failure aborts instead of falling back to the full suite; missing coverage degrades to a class-level union; an invalid plan never gates execution. |
+| §7-HIST | M3 | **PARTIAL** | Retention is caller-owned; survival across the weekly rebuild is not wired. |
+| §7-ENT | M3 | **PARTIAL** | Phase 2 entities are not integrated. |
+| §8-SBT | M0/M1 | **PARTIAL** | `properties=` attribute is not modeled. |
+| §8-DPS | M0/M1 | **PARTIAL** | Deliberate global wildcard, not precise. |
+| §8-CFGCLASS | M0/M1 | **PARTIAL** | No Spring-specific end-to-end selection fixture beyond class literals. |
+| §8-MIG | none (MF-03) | **MISSING** | `.sql` is unclassified; no migration-to-test impact mapping. |
+
+### 5.3 SPEC §9-§11 (concurrency, CI, observability)
+
+| SPEC ID | PLAN task / milestone | Status | What is missing |
+| --- | --- | --- | --- |
+| §9-WORKERS | M4 L295 | **PARTIAL** | `WorkerPool` is not integrated. |
+| §9-UTIT | M4 L297 | **PARTIAL** | `ModuleExecutionGroup` is not integrated. |
+| §9-MAXCONC | M4 L295 | **PARTIAL** | Capacity config exists but is unused. |
+| §9-RES | M4 L298-L300 | **PARTIAL** | Locks not integrated; shared IT resources not identified. |
+| §9-AGG | M4 L301-L302 | **PARTIAL** | No CI aggregator and no parallel report aggregation. |
+| §9-ISO | M4 L304 | **PARTIAL** | The gate is not parallel; no `-T` usage. |
+| §10-PR3 | M6 L406 | **PARTIAL** | Plan is off by default and advisory. |
+| §10-PR4 | M6 L408 | **MISSING** | The plan artifact is never read. |
+| §10-PR5 | M6 L416 | **PARTIAL** | No metrics publication. |
+| §10-PR6 | M5 L351 | **MISSING** | No shadow job; `ShadowComparison` has no caller. |
+| §10-P2 | M2, M3, M4 | **PARTIAL** | Only scheduler primitives exist. |
+| §10-IDX | M6 L415, MF-04 | **PARTIAL** | `merge-patch` exits 1 on affected-test failure, so the baseline is not advanced. |
+| §11-METRICS | M5 L339-L344 | **PARTIAL** | All 13 metrics are computed but never published; CI duration is approximated by summed test durations. |
+| §11-RECALL | M5 L344 | **PARTIAL** | No gate or report uses recall. |
+| §11-SHADOW | M5 L351 | **MISSING** | No shadow execution in CI. |
+| §11-GT | M5 L344 | **PARTIAL** | Ground-truth classification never runs on real data. |
+| §11-MDEF | M5 L343 | **PARTIAL** | Selection ratio is not gated anywhere. |
+| §11-STAT | M5 L344 | **PARTIAL** | Clopper-Pearson bound is never published; no corpus. |
+| §11-CORPUS | M5 L346 | **PARTIAL** | Protocol and manifest schema only; no manifest file, no replay harness, no replay executed. |
+| §11-COST | M5 L348 | **PARTIAL** | Sample rate/timeout budget is documented, not configured in any workflow. |
+| §11-GATE | M5 | **PARTIAL** | No measurement or enforcement. |
+
+### 5.4 SPEC §12-§13 (acceptance criteria, quality gates)
+
+| SPEC ID | PLAN task / milestone | Status | What is missing |
+| --- | --- | --- | --- |
+| AC04 | M6 L408 | **PARTIAL** | The plan-driven path never exercises Surefire/Failsafe. |
+| AC05 | M2 | **PARTIAL** | No async analysis orchestration or CI wiring. |
+| AC06 | M2 | **PARTIAL** | Phase 2 integration; Phase 1 widening is tested only at unit level. |
+| AC07 | M6 L411 | **PARTIAL** | Plan-level fallback is not in the execution path; dependency-analysis failure aborts. |
+| AC08 | M4 | **PARTIAL** | Not integrated; no IT validation suite. |
+| AC09 | M5 L349-L350, M6 L416 | **PARTIAL** | Nothing is published; `MavenTestRunner` records duration 0. |
+| AC10 | M5 L351 | **PARTIAL** | No shadow or full-suite run in CI. |
+| §13-QG1 | M6 | **UNVERIFIED** | Needs a live CI run (AC01 probe passes locally). |
+| §13-QG4 | M5 L351 | **MISSING** | No shadow mode. |
+| §13-QG5 | M5 L344, L346 | **MISSING** | No corpus/replay; no published lower bound. |
+| §13-QG6 | M0 L70, L72 | **PARTIAL** | Recall baseline and savings target are open. |
+| §13-QG7 | M5 L351 | **MISSING** | No shadow runs. |
+| §13.1-FAIL | M6 L411, M2 L186 | **PARTIAL** | Policy exists only in scheduler code; gate arms are single Maven invocations. |
+| §13.1-TRUST | M6 L409 | **PARTIAL** | `gate-integrity` only rejects protected-path PRs; it does not validate index provenance. |
+| §13.1-DIFF | M6 L410 | **PARTIAL** | The PR gate diffs from the PR base SHA, not from the index `built-from`. |
+
+## 6. PLAN milestone coverage
+
+| Milestone | SPEC items it owns | Delivered in tree | Still missing |
+| --- | --- | --- | --- |
+| M0 | §3-GATE, §13-QG6 | Baseline inspection (§1-§8), harness green. | L68-L72: CI timings, analysis-vs-bootstrap, recall baseline, packaging decision, savings target; M1-M6 started before the gate closed. |
+| M1 | §4.1-MD, §4.2-TM, §4.6-1, §7-*, §4.3, §4.4-DET, AC11 | Plan model/serialization/validation, `PlanCommand`. | L104-L105: packaging decision, direct TestGraph identity. |
+| M2 | §2-F5, §4.4-EXEC/MONO, AC05, AC06, §13.1-FAIL (scheduler half) | Scheduler, wave executor, merger, Maven runner. | L179-L182; not wired outside the package. |
+| M3 | §2-F7, §4.2-HIST, §5.2, §5.3, §7-HIST, §7-ENT | History store, flaky analysis, risk/priority primitives. | L252, DoD L283; not used by scheduling. |
+| M4 | §2-F6, §9-WORKERS/UTIT/MAXCONC/RES/AGG/ISO, AC08 | Worker pool, module groups, resource descriptors/locks. | L298, L301-L302, L304, DoD L329. |
+| M5 | §2-F9, §4.5-REP, §11-*, AC09, AC10, §13-QG4/5/7 | Metrics, statistics, shadow comparison, corpus schema, protocol. | L346, L348-L351, DoD L382. |
+| M6 | §4.6-2, §10-PR3/4/5/6, §13.1-*, AC04, AC07, §2-NF1/NF7 | Flagged plan generation + artifact. | L408, L410-L412, L415-L418. |
