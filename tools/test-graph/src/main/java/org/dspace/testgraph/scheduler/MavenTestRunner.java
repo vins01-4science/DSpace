@@ -8,14 +8,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
-import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.NodeList;
-import org.xml.sax.ErrorHandler;
-import org.xml.sax.SAXException;
-import org.xml.sax.SAXParseException;
 
 /**
  * Maven-backed {@link TestRunner} that cross-checks the Surefire/Failsafe XML
@@ -62,7 +54,7 @@ public final class MavenTestRunner implements TestRunner {
     static final String FAILSAFE_REPORTS = "failsafe-reports";
 
     /** Upper bound for one XML report; anything larger is a verdict, not a parse. */
-    static final long MAX_REPORT_BYTES = 64L * 1024 * 1024;
+    static final long MAX_REPORT_BYTES = TestReportParser.MAX_REPORT_BYTES;
 
     /** A fully qualified class name: at least one package segment, no path separators. */
     private static final Pattern TEST_CLASS_NAME = Pattern.compile("^[\\w$]+(\\.[\\w$]+)+$");
@@ -191,9 +183,9 @@ public final class MavenTestRunner implements TestRunner {
                             + identity.testClass() + " (maven exit code " + exitCode + ")");
         }
 
-        ReportVerdict parsed;
+        TestReportParser.ParsedReport parsed;
         try {
-            parsed = parse(report);
+            parsed = TestReportParser.parse(report);
         } catch (Exception e) {
             return TestExecutionResult.failed(
                     identity,
@@ -221,91 +213,6 @@ public final class MavenTestRunner implements TestRunner {
         };
     }
 
-    private static ReportVerdict parse(Path report) throws Exception {
-        if (Files.size(report) > MAX_REPORT_BYTES) {
-            throw new IllegalArgumentException(
-                    "report is larger than " + MAX_REPORT_BYTES + " bytes");
-        }
-        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-        factory.setExpandEntityReferences(false);
-        factory.setXIncludeAware(false);
-
-        DocumentBuilder builder = factory.newDocumentBuilder();
-        // Never let the parser write to stderr: a malformed report is a verdict.
-        builder.setErrorHandler(new ErrorHandler() {
-            @Override
-            public void warning(SAXParseException exception) {
-                // ignored
-            }
-
-            @Override
-            public void error(SAXParseException exception) throws SAXException {
-                throw exception;
-            }
-
-            @Override
-            public void fatalError(SAXParseException exception) throws SAXException {
-                throw exception;
-            }
-        });
-        Document document = builder.parse(report.toFile());
-        Element root = document.getDocumentElement();
-        if (root == null || !"testsuite".equals(root.getTagName())) {
-            throw new IllegalArgumentException("root element is not <testsuite>");
-        }
-
-        long tests = longAttributeOrCount(root, "tests", "testcase");
-        long failures = longAttributeOrCount(root, "failures", "failure");
-        long errors = longAttributeOrCount(root, "errors", "error");
-        long skipped = longAttributeOrCount(root, "skipped", "skipped");
-
-        if (failures > 0 || errors > 0) {
-            return new ReportVerdict(
-                    ExecutionState.FAILED,
-                    "report " + report.getFileName() + ": "
-                            + failures + " failure(s), " + errors + " error(s)");
-        }
-        if (tests == 0) {
-            // A selected class that executed nothing is not green.
-            return new ReportVerdict(
-                    ExecutionState.FAILED,
-                    "report " + report.getFileName() + ": no tests executed");
-        }
-        if (skipped >= tests) {
-            return new ReportVerdict(ExecutionState.SKIPPED, null);
-        }
-        return new ReportVerdict(ExecutionState.DONE, null);
-    }
-
-    /**
-     * Reads a counter as {@code max(declared attribute, child element count)},
-     * so a report cannot declare zero failures while carrying a failure child.
-     * Counts are {@code long}: a huge attribute must not overflow, and negative
-     * or non-numeric values are an invalid report.
-     */
-    private static long longAttributeOrCount(
-            Element root, String attribute, String elementName) {
-        NodeList elements = root.getElementsByTagName(elementName);
-        long count = elements.getLength();
-        if (!root.hasAttribute(attribute)) {
-            return count;
-        }
-        String value = root.getAttribute(attribute).trim();
-        long declared;
-        try {
-            declared = Long.parseLong(value);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(
-                    "invalid " + attribute + " attribute '" + value + "'", e);
-        }
-        if (declared < 0) {
-            throw new IllegalArgumentException(
-                    "negative " + attribute + " attribute '" + value + "'");
-        }
-        return Math.max(declared, count);
-    }
-
     private static String describe(Throwable throwable) {
         String message = throwable.getMessage();
         return message == null || message.isBlank()
@@ -316,8 +223,5 @@ public final class MavenTestRunner implements TestRunner {
     private static int runProcess(List<String> command) throws IOException, InterruptedException {
         Process process = new ProcessBuilder(command).inheritIO().start();
         return process.waitFor();
-    }
-
-    private record ReportVerdict(ExecutionState state, String failureMessage) {
     }
 }
