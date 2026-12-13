@@ -1,0 +1,381 @@
+package org.dspace.testgraph.scheduler;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+
+class SpeculativeSchedulerTest {
+
+    private static final String MODULE = "dspace-api";
+
+    private static ExecutionCandidate candidate(String testClass, TestType testType) {
+        return new ExecutionCandidate(MODULE, testClass, testType, ImpactReason.DIRECT_CHANGE, 10L);
+    }
+
+    private static ExecutionCandidate candidate(
+            String module, String testClass, TestType testType) {
+        return new ExecutionCandidate(module, testClass, testType, ImpactReason.DIRECT_CHANGE, 10L);
+    }
+
+    private static ExecutionWave wave(int id, ExecutionCandidate... candidates) {
+        return new ExecutionWave(id, List.of(candidates));
+    }
+
+    private static ExecutionState stateOf(SpeculativeScheduler scheduler, String testClass) {
+        return scheduler.snapshot().stream()
+                .filter(candidate -> candidate.identity().testClass().equals(testClass))
+                .findFirst()
+                .orElseThrow()
+                .state();
+    }
+
+    @Test
+    void lateWaveSubmittedWhileRunningExecutesAfterItWithoutCancellingIt() {
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler[] holder = new SpeculativeScheduler[1];
+        List<ExecutionState> observedWhileRunning = new ArrayList<>();
+        runner.onRun = task -> {
+            if (task.identity().testClass().equals("org.dspace.a.FirstTest")) {
+                observedWhileRunning.add(stateOf(holder[0], "org.dspace.a.FirstTest"));
+                holder[0].submit(wave(2, candidate("org.dspace.a.LateTest", TestType.UNIT)));
+            }
+        };
+        holder[0] = new SpeculativeScheduler(runner);
+
+        List<TestExecutionResult> produced = holder[0].submitAndDrain(
+                wave(1, candidate("org.dspace.a.FirstTest", TestType.UNIT)));
+
+        assertEquals(List.of(ExecutionState.RUNNING), observedWhileRunning,
+                "the running test must not be cancelled or reset by the late wave");
+        assertEquals(
+                List.of("org.dspace.a.FirstTest", "org.dspace.a.LateTest"),
+                runner.executedTestClasses());
+        assertEquals(2, produced.size());
+        assertEquals(2, holder[0].completedIdentities().size());
+    }
+
+    @Test
+    void duplicateCandidateAcrossWavesExecutesOnce() {
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+        ExecutionCandidate duplicated = candidate("org.dspace.a.ATest", TestType.UNIT);
+
+        scheduler.submit(wave(1, duplicated));
+        scheduler.submit(wave(2, duplicated));
+        List<TestExecutionResult> produced = scheduler.drain();
+
+        assertEquals(1, runner.tasks.size());
+        assertEquals(1, produced.size());
+        assertEquals(1, scheduler.completedIdentities().size());
+    }
+
+    @Test
+    void failureIsPreservedWhenLaterWaveResubmitsTheIdentity() {
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.behavior = task -> task.identity().testClass().endsWith("BrokenTest")
+                ? TestExecutionResult.failed(task.identity(), 1, 5L, "boom")
+                : TestExecutionResult.done(task.identity(), 5L);
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+
+        scheduler.submitAndDrain(wave(1, candidate("org.dspace.a.BrokenTest", TestType.UNIT)));
+        scheduler.submitAndDrain(wave(2,
+                candidate("org.dspace.a.BrokenTest", TestType.UNIT),
+                candidate("org.dspace.a.OtherTest", TestType.UNIT)));
+
+        assertEquals(1, runner.executionsOf("org.dspace.a.BrokenTest"));
+        assertEquals(1, runner.executionsOf("org.dspace.a.OtherTest"));
+        assertEquals(ExecutionState.FAILED, stateOf(scheduler, "org.dspace.a.BrokenTest"));
+        assertEquals(1, scheduler.failures().size());
+        assertEquals("boom", scheduler.failures().get(0).failureMessage());
+    }
+
+    @Test
+    void fallbackAfterWaveOneWidensWithoutRerunningCompletedTests() {
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+        ExecutionCandidate completed = candidate("org.dspace.a.ATest", TestType.UNIT);
+
+        scheduler.submitAndDrain(wave(1, completed));
+        List<TestExecutionResult> produced = scheduler.fallback(
+                FallbackReason.GRAPH_UNAVAILABLE,
+                List.of(wave(2, completed, candidate("org.dspace.a.BTest", TestType.UNIT))));
+
+        assertEquals(1, runner.executionsOf("org.dspace.a.ATest"));
+        assertEquals(1, runner.executionsOf("org.dspace.a.BTest"));
+        assertEquals(1, produced.size());
+        assertEquals(ExecutionState.DONE, stateOf(scheduler, "org.dspace.a.ATest"));
+        assertEquals(FallbackReason.GRAPH_UNAVAILABLE, scheduler.fallbackReason());
+    }
+
+    @Test
+    void emptyWaveExecutesNothing() {
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+
+        List<TestExecutionResult> produced = scheduler.submitAndDrain(new ExecutionWave(1, List.of()));
+
+        assertTrue(produced.isEmpty());
+        assertTrue(runner.tasks.isEmpty());
+        assertTrue(scheduler.snapshot().isEmpty());
+    }
+
+    @Test
+    void orderingIsDeterministicRegardlessOfSubmissionOrder() {
+        FakeTestRunner forwardRunner = new FakeTestRunner();
+        FakeTestRunner backwardRunner = new FakeTestRunner();
+        SpeculativeScheduler forward = new SpeculativeScheduler(forwardRunner);
+        SpeculativeScheduler backward = new SpeculativeScheduler(backwardRunner);
+        ExecutionWave first = wave(1,
+                candidate("org.dspace.b.BTest", TestType.UNIT),
+                candidate("org.dspace.a.ATest", TestType.UNIT));
+        ExecutionWave second = wave(2,
+                candidate("dspace-server-webapp", "org.dspace.app.rest.ItemIT", TestType.INTEGRATION),
+                candidate("org.dspace.c.CTest", TestType.UNIT));
+
+        forward.submit(first);
+        forward.submit(second);
+        backward.submit(second);
+        backward.submit(first);
+
+        assertEquals(forwardRunner.executedTestClasses(), backwardRunner.executedTestClasses());
+        assertEquals(forward.snapshot(), backward.snapshot());
+        assertEquals(forward.drain(), backward.drain());
+    }
+
+    @Test
+    void unitAndIntegrationCandidatesAreDispatchedAsSeparateGroups() {
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+
+        scheduler.submitAndDrain(wave(1,
+                candidate("org.dspace.a.ATest", TestType.UNIT),
+                candidate("org.dspace.b.BTest", TestType.UNIT),
+                candidate("org.dspace.c.CIT", TestType.INTEGRATION)));
+
+        assertEquals(2, runner.tasks.size());
+        assertEquals("test", runner.tasks.get(0).command().get(1));
+        assertEquals("verify", runner.tasks.get(1).command().get(1));
+        assertTrue(runner.tasks.get(0).command().contains(
+                "-Dtest=org.dspace.a.ATest,org.dspace.b.BTest"));
+        assertTrue(runner.tasks.get(1).command().contains("-Dit.test=org.dspace.c.CIT"));
+    }
+
+    @Test
+    void runnerExceptionFailsTheGroupAndFailuresSurviveLaterWaves() {
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.behavior = task -> {
+            throw new IllegalStateException("maven exploded");
+        };
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+        ExecutionCandidate first = candidate("org.dspace.a.ATest", TestType.UNIT);
+        ExecutionCandidate second = candidate("org.dspace.b.BTest", TestType.UNIT);
+
+        List<TestExecutionResult> produced = scheduler.submitAndDrain(wave(1, first, second));
+        List<TestExecutionResult> late = scheduler.submitAndDrain(wave(2, first));
+
+        assertEquals(2, produced.size());
+        assertTrue(produced.stream().allMatch(result -> result.state() == ExecutionState.FAILED));
+        assertTrue(late.isEmpty(), "a failed identity is completed and must not run again");
+        assertEquals(2, scheduler.failures().size());
+        assertEquals(2, scheduler.completedIdentities().size());
+        assertEquals(ExecutionState.FAILED, stateOf(scheduler, "org.dspace.a.ATest"));
+    }
+
+    @Test
+    void lateWaveMergesMetadataMonotonicallyWithoutRerunning() {
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+        ExecutionCandidate unit = candidate("org.dspace.a.ATest", TestType.UNIT);
+        ExecutionCandidate integration = candidate("org.dspace.a.ATest", TestType.INTEGRATION);
+
+        scheduler.submitAndDrain(wave(1, unit));
+        scheduler.submitAndDrain(wave(2, integration));
+
+        assertEquals(1, runner.executionsOf("org.dspace.a.ATest"));
+        ScheduledCandidate scheduled = scheduler.snapshot().get(0);
+        assertEquals(TestType.INTEGRATION, scheduled.candidate().testType(),
+                "metadata merge keeps the broader execution type");
+        assertEquals(ExecutionState.DONE, scheduled.state(), "observed state is never downgraded");
+    }
+
+    @Test
+    void allSelectedCandidatesAreAccountedFor() {
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+
+        scheduler.submitAndDrain(wave(1,
+                candidate("org.dspace.a.ATest", TestType.UNIT),
+                candidate("org.dspace.b.BTest", TestType.UNIT)));
+        scheduler.submitAndDrain(wave(2,
+                candidate("org.dspace.c.CIT", TestType.INTEGRATION)));
+
+        assertEquals(3, scheduler.snapshot().size());
+        assertEquals(3, scheduler.completedIdentities().size());
+        assertEquals(3, scheduler.results().size());
+        assertEquals(2, runner.tasks.size());
+    }
+
+    @Test
+    void drainIsIdempotentAfterEverythingCompleted() {
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+
+        scheduler.submitAndDrain(wave(1, candidate("org.dspace.a.ATest", TestType.UNIT)));
+
+        assertTrue(scheduler.drain().isEmpty());
+        assertEquals(1, runner.tasks.size());
+    }
+
+    @Test
+    void fallbackRejectsNoneReasonAndNullWaves() {
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(new FakeTestRunner());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> scheduler.fallback(FallbackReason.NONE, List.of()));
+        assertThrows(NullPointerException.class,
+                () -> scheduler.fallback(FallbackReason.GRAPH_UNAVAILABLE, null));
+    }
+
+    @Test
+    void rejectsNullWave() {
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(new FakeTestRunner());
+
+        assertThrows(NullPointerException.class, () -> scheduler.submit(null));
+    }
+
+    @Test
+    void dispatcherThatReturnsNoResultMarksTheGroupFailedInsteadOfStrandingIt() {
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(
+                new CandidateMerger(),
+                candidates -> List.of());
+
+        List<TestExecutionResult> produced = scheduler.submitAndDrain(
+                wave(1, candidate("org.dspace.a.ATest", TestType.UNIT)));
+
+        assertEquals(1, produced.size());
+        assertEquals(ExecutionState.FAILED, produced.get(0).state());
+        assertEquals(ExecutionState.FAILED, stateOf(scheduler, "org.dspace.a.ATest"));
+        assertEquals(1, scheduler.failures().size());
+    }
+
+    @Test
+    void dispatcherErrorMarksTheGroupFailedAndKeepsDispatching() {
+        List<String> dispatchedModules = new ArrayList<>();
+        WaveDispatcher dispatcher = candidates -> {
+            String module = candidates.get(0).module();
+            dispatchedModules.add(module);
+            if (module.equals("dspace-api")) {
+                throw new AssertionError("dispatcher exploded");
+            }
+            return candidates.stream()
+                    .map(candidate -> TestExecutionResult.done(candidate.identity(), 1L))
+                    .toList();
+        };
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(
+                new CandidateMerger(), dispatcher);
+        scheduler.submit(wave(1, candidate("dspace-api", "org.dspace.a.ATest", TestType.UNIT)));
+        scheduler.submit(wave(2, candidate(
+                "dspace-server-webapp", "org.dspace.app.rest.ItemIT", TestType.INTEGRATION)));
+
+        List<TestExecutionResult> produced = scheduler.drain();
+
+        assertEquals(List.of("dspace-api", "dspace-server-webapp"), dispatchedModules);
+        assertEquals(2, produced.size());
+        assertEquals(ExecutionState.FAILED, stateOf(scheduler, "org.dspace.a.ATest"));
+        assertTrue(scheduler.failures().get(0).failureMessage().contains("dispatcher exploded"));
+        assertEquals(ExecutionState.DONE, stateOf(scheduler, "org.dspace.app.rest.ItemIT"));
+    }
+
+    @Test
+    void concurrentDrainsAreSerializedToASingleGroupAtATime() throws Exception {
+        AtomicInteger active = new AtomicInteger();
+        AtomicInteger maxActive = new AtomicInteger();
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondStarted = new CountDownLatch(1);
+        List<String> executed = Collections.synchronizedList(new ArrayList<>());
+
+        TestRunner runner = task -> {
+            String testClass = task.identity().testClass();
+            maxActive.accumulateAndGet(active.incrementAndGet(), Math::max);
+            executed.add(testClass);
+            try {
+                if (testClass.equals("org.dspace.a.ATest")) {
+                    firstStarted.countDown();
+                    releaseFirst.await(10, TimeUnit.SECONDS);
+                } else {
+                    secondStarted.countDown();
+                }
+            } finally {
+                active.decrementAndGet();
+            }
+            return TestExecutionResult.done(task.identity(), 1L);
+        };
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+        scheduler.submit(wave(1, candidate("org.dspace.a.ATest", TestType.UNIT)));
+        scheduler.submit(wave(2, candidate(
+                "dspace-server-webapp", "org.dspace.app.rest.ItemIT", TestType.INTEGRATION)));
+
+        AtomicReference<List<TestExecutionResult>> firstResults = new AtomicReference<>();
+        AtomicReference<List<TestExecutionResult>> secondResults = new AtomicReference<>();
+        Thread first = new Thread(() -> firstResults.set(scheduler.drain()), "drain-1");
+        Thread second = new Thread(() -> secondResults.set(scheduler.drain()), "drain-2");
+        first.start();
+        assertTrue(firstStarted.await(10, TimeUnit.SECONDS));
+        second.start();
+        try {
+            assertTrue(!secondStarted.await(300, TimeUnit.MILLISECONDS),
+                    "the second drain must not start a group while the first one runs");
+        } finally {
+            releaseFirst.countDown();
+        }
+        first.join(10_000);
+        second.join(10_000);
+
+        assertTrue(!first.isAlive());
+        assertTrue(!second.isAlive());
+        assertEquals(1, maxActive.get(), "at most one group may run at a time");
+        assertEquals(List.of("org.dspace.a.ATest", "org.dspace.app.rest.ItemIT"), executed);
+        assertEquals(2, (int) Stream.concat(
+                firstResults.get().stream(), secondResults.get().stream()).count());
+    }
+
+    @Test
+    void interruptStopsDispatchAndLeavesLaterGroupsPendingAndResumable() {
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.behavior = task -> {
+            if (task.identity().testClass().equals("org.dspace.a.ATest")) {
+                throw new InterruptedException("stopped");
+            }
+            return TestExecutionResult.done(task.identity(), 1L);
+        };
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+        scheduler.submit(wave(1, candidate("org.dspace.a.ATest", TestType.UNIT)));
+        scheduler.submit(wave(2, candidate("org.dspace.b.BIT", TestType.INTEGRATION)));
+
+        try {
+            scheduler.drain();
+
+            assertEquals(1, runner.tasks.size(), "no group may run after an interrupt");
+            assertEquals(ExecutionState.FAILED, stateOf(scheduler, "org.dspace.a.ATest"));
+            assertEquals(ExecutionState.PENDING, stateOf(scheduler, "org.dspace.b.BIT"));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+
+        List<TestExecutionResult> resumed = scheduler.drain();
+        assertEquals(1, resumed.size());
+        assertEquals(ExecutionState.DONE, stateOf(scheduler, "org.dspace.b.BIT"));
+    }
+}
