@@ -36,9 +36,12 @@ jobs:
       MAVEN_OPTS: "-Xmx2048M"
       GH_TOKEN: ${{ github.token }}
       # M6 rollout flag (default OFF). When 'true' the job additionally builds
-      # an ExecutionPlan artifact from the SAME selection the legacy arms run;
-      # it never changes which tests run. ROLLBACK = set this back to 'false'
-      # (or delete the two flag-gated steps): the legacy path is untouched.
+      # an ExecutionPlan artifact from the SAME selection the legacy arms run,
+      # then executes that plan through ExecuteCommand (a second run of the same
+      # selection, gated by its exit code). The legacy arms still decide the
+      # selection and stay authoritative: a legacy failure skips the plan run.
+      # ROLLBACK = set this back to 'false'
+      # (or delete the flag-gated steps): the legacy path is untouched.
       TEST_GRAPH_PLAN: 'false'
     steps:
       - name: Checkout PR head
@@ -211,13 +214,13 @@ jobs:
       # the legacy arms below consume, and publishes it as an artifact. It is
       # purely additive: nothing here feeds the run arms, so with the flag off
       # (default) this step is skipped and the job behaves exactly as before.
-      # continue-on-error keeps the shadow artifact from ever blocking the run
-      # it shadows (a plan failure must not skip "Run affected tests").
+      # When the flag is on the plan executor below consumes this artifact and
+      # is part of the gate, so the producer is NOT continue-on-error: a missing
+      # plan must fail the flag-on run instead of being silently skipped.
       # Rollback: TEST_GRAPH_PLAN='false' in the job env (or delete this step
       # and the upload step).
       - name: Generate execution plan
         if: env.TEST_GRAPH_PLAN == 'true'
-        continue-on-error: true
         env:
           DB: ${{ steps.baseline.outputs.db }}
           BASELINE_FOUND: ${{ steps.affected.outputs.baseline_found }}
@@ -491,6 +494,73 @@ jobs:
             exit 1
           fi
           # <<< S4: per-named-class report assertion
+
+      # ---- 5. execute the plan (M6 consumer, flag-gated) ----
+      # Consumes the execution-plan.json produced above: ExecuteCommand reads and
+      # validates the plan, dispatches every wave through WaveExecutor with the
+      # Maven-backed runner rooted at the repo checkout, writes
+      # execution-results.json (per identity, sorted) and execution-metrics.json
+      # (SPEC §11), and exits 0 only when every identity is DONE (1 = a test did
+      # not pass, 2 = invalid plan/IO). The legacy "Run affected tests" step is
+      # untouched and still owns the selection.
+      #
+      # The metrics universe is the index's full test universe (cov_test), never
+      # the plan selection: selected/total would otherwise be vacuously 100%.
+      # Without a baseline there is no index and the selection is empty, so 0 is
+      # the honest universe; with a baseline, sqlite3 (already used by the plan
+      # producer) is required to size it - failing is better than lying.
+      #
+      # `if:` semantics: this step has a plain `if:` and no status function, so
+      # GitHub ANDs it with the implicit success() guard - it is SKIPPED when
+      # the legacy step failed, and can therefore never mask a legacy failure.
+      # It is intentionally NOT continue-on-error: when the flag is on, its exit
+      # code is part of the gate. Rollback: TEST_GRAPH_PLAN='false' skips it.
+      - name: Execute execution plan
+        if: env.TEST_GRAPH_PLAN == 'true'
+        env:
+          DB: ${{ steps.baseline.outputs.db }}
+        run: |
+          set -euo pipefail
+          PLAN_DIR=target/test-graph/plan
+          mvn -B -q -f tools/test-graph/pom.xml -Dmaven.test.skip=true package
+          mvn -B -q -f tools/test-graph/pom.xml dependency:build-classpath \
+            -Dmdep.includeScope=runtime \
+            -Dmdep.outputFile="$PWD/$PLAN_DIR/classpath.txt"
+          UNIVERSE=0
+          if [ -n "${DB:-}" ] && [ -f "$DB" ]; then
+            command -v sqlite3 >/dev/null 2>&1 || {
+              echo "!! sqlite3 is required to size the test universe from $DB" >&2
+              exit 1
+            }
+            UNIVERSE="$(sqlite3 "$DB" "SELECT COUNT(DISTINCT name) FROM cov_test")"
+            case "$UNIVERSE" in
+              ''|*[!0-9]*)
+                echo "!! cannot size the test universe from $DB (got '$UNIVERSE')" >&2
+                exit 1 ;;
+            esac
+          fi
+          java -cp "tools/test-graph/target/classes:$(cat "$PLAN_DIR/classpath.txt")" \
+            org.dspace.testgraph.scheduler.ExecuteCommand \
+            --plan "$PLAN_DIR/execution-plan.json" \
+            --results "$PLAN_DIR/execution-results.json" \
+            --metrics "$PLAN_DIR/execution-metrics.json" \
+            --repo-root "$PWD" \
+            --universe "$UNIVERSE"
+
+      # always() so the results/metrics of a failed run are still published;
+      # this step only uploads files and never runs tests, so it cannot mask
+      # a legacy failure either.
+      - name: Upload execution results
+        if: always() && env.TEST_GRAPH_PLAN == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: execution-results
+          path: |
+            target/test-graph/plan/execution-results.json
+            target/test-graph/plan/execution-metrics.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Summarize
         if: always()

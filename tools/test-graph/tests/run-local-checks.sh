@@ -487,8 +487,10 @@ STUB
 #   * it never reads the M6 plan flag/artifact (flag off => nothing changes),
 #   * every legacy arm still picks the same full Maven invocation as before,
 #   * affected.sh keeps its four-file output contract, and
-#   * the plan steps are the ONLY steps referencing TEST_GRAPH_PLAN (default
-#     'false'), and both are continue-on-error.
+#   * the four plan steps are the ONLY steps referencing TEST_GRAPH_PLAN
+#     (default 'false'): only the upload steps are continue-on-error, the
+#     producer and the executor are gated, non-shadowing steps (the executor
+#     is the gate and runs after both the producer and the legacy test step).
 #   AC02 - the plan step maps index provenance, fallback reasons and modules.
 # Network-free: stub `mvn`, local git fixtures only.
 # ---------------------------------------------------------------------------
@@ -637,10 +639,15 @@ STUB
   done
 
   # 11) flag default and gating (also validates the workflow YAML parses).
-  # Exactly TWO steps may reference the flag, both the plan steps: a legacy
-  # step gated on TEST_GRAPH_PLAN would change which tests run. Both plan
-  # steps must also be continue-on-error, or a plan failure would skip the
-  # run they only shadow.
+  # Exactly FOUR steps may reference the flag: the plan producer and its upload
+  # plus the plan executor and its upload. A legacy step gated on
+  # TEST_GRAPH_PLAN would change which tests run. The executor is the only
+  # flagged step that runs tests and the only one that is a real gate: its
+  # exact `if` is the plain flag guard (no success()/always()/failure()
+  # composition) and it has no continue-on-error, so a legacy failure skips it
+  # instead of being masked. continue-on-error is a whitelist: only the pure
+  # upload steps may carry it - the legacy test step and the plan producer
+  # (whose artifact the gated executor consumes) must never be shadow steps.
   if command -v python3 >/dev/null 2>&1; then
     python3 - "$AFFECTED_YML" <<'PY' || { echo "  AC01 flag gating wrong"; ok=0; }
 import sys, yaml
@@ -648,30 +655,81 @@ doc = yaml.safe_load(open(sys.argv[1]))
 job = doc['jobs']['affected-tests']
 assert (job.get('env') or {}).get('TEST_GRAPH_PLAN') == 'false', 'flag default must be false'
 steps = job['steps']
-def references_flag(step):
-    return 'TEST_GRAPH_PLAN' in yaml.safe_dump(step, sort_keys=True)
-flagged = [s for s in steps if references_flag(s)]
-assert len(flagged) == 2, \
-    f'expected exactly 2 steps referencing TEST_GRAPH_PLAN, found {[s.get("name") for s in flagged]}'
-plan = [s for s in steps
-        if 'execution-plan.json' in (s.get('run') or '')
-        or 'execution-plan' in str((s.get('with') or {}).get('path', ''))]
-assert len(plan) == 2, f'expected 2 plan steps, found {len(plan)}'
-assert {s['name'] for s in flagged} == {s['name'] for s in plan}, \
-    'a non-plan step references TEST_GRAPH_PLAN'
-for s in plan:
-    assert s.get('if') == "env.TEST_GRAPH_PLAN == 'true'", f"ungated plan step: {s.get('name')}"
-    assert s.get('continue-on-error') is True, \
-        f"plan step must not block the run: {s.get('name')}"
+names = [s.get('name') for s in steps]
+def dump(step):
+    return yaml.safe_dump(step, sort_keys=True)
+flagged = [s for s in steps if 'TEST_GRAPH_PLAN' in dump(s)]
+assert len(flagged) == 4, \
+    f'expected exactly 4 steps referencing TEST_GRAPH_PLAN, found {[s.get("name") for s in flagged]}'
+assert {s['name'] for s in flagged} == {
+    'Generate execution plan', 'Upload execution plan',
+    'Execute execution plan', 'Upload execution results'}, \
+    [s['name'] for s in flagged]
+def step(name):
+    return next(s for s in steps if s.get('name') == name)
+producer = step('Generate execution plan')
+upload_plan = step('Upload execution plan')
+legacy = step('Run affected tests')
+executor = step('Execute execution plan')
+upload_results = step('Upload execution results')
+# Every flagged step is opt-in: the flag must guard each one.
+for s in flagged:
+    assert "env.TEST_GRAPH_PLAN == 'true'" in (s.get('if') or ''), \
+        f'ungated plan step: {s["name"]}'
+# The executor is the gate: its exact `if` is the plain flag guard. No
+# success()/always()/failure() composition may let it run with the flag off or
+# after a legacy failure, and an expression-valued continue-on-error
+# (`${{ true }}`) must not slip past a literal-only check.
+assert (executor.get('if') or '').strip() == "env.TEST_GRAPH_PLAN == 'true'", \
+    f'executor must be exactly flag-gated: {executor.get("if")!r}'
+assert executor.get('continue-on-error') is None, 'executor must be able to fail the gate'
+# continue-on-error whitelist: only the pure upload steps may be shadow.
+shadow = {'Upload execution plan', 'Upload execution results'}
+for s in steps:
+    if s.get('name') in shadow:
+        assert s.get('continue-on-error') is True, \
+            f'upload step must not block the run: {s["name"]}'
+    else:
+        assert s.get('continue-on-error') in (None, False), \
+            f'unexpected continue-on-error: {s.get("name")}'
+assert legacy.get('continue-on-error') in (None, False), \
+    'the legacy test step must decide the gate'
+# The executor runs after the producer it consumes and after the legacy step
+# it must never mask.
+assert names.index('Generate execution plan') < names.index('Execute execution plan')
+assert names.index('Run affected tests') < names.index('Execute execution plan')
+# The executor is the consumer: it invokes ExecuteCommand on the plan file and
+# passes an explicit universe (never the plan selection).
+run = executor.get('run') or ''
+assert 'org.dspace.testgraph.scheduler.ExecuteCommand' in run, 'executor must invoke ExecuteCommand'
+assert '--plan' in run and 'execution-plan.json' in run, 'executor must consume the plan file'
+assert '--universe' in run, 'executor must pass the universe explicitly'
+for s in flagged:
+    if 'always()' in (s.get('if') or ''):
+        assert s['name'] == 'Upload execution results', f'unexpected always(): {s["name"]}'
+# The producer writes the artifact the executor reads, and the results upload
+# publishes both outputs.
+assert 'execution-plan.json' in dump(producer)
+assert 'execution-plan.json' in str((upload_plan.get('with') or {}).get('path', ''))
+paths = str((upload_results.get('with') or {}).get('path', ''))
+assert 'execution-results.json' in paths and 'execution-metrics.json' in paths
 PY
   else
     echo "  AC01 YAML gating probe skipped (python3 absent)"
     grep -qF "TEST_GRAPH_PLAN: 'false'" "$AFFECTED_YML" \
       || { echo "  AC01 flag default missing"; ok=0; }
-    [ "$(grep -cF "if: env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML")" -eq 2 ] \
-      || { echo "  AC01 plan steps are not exactly the two flag-gated ones"; ok=0; }
+    [ "$(grep -cF "if: env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML")" -eq 3 ] \
+      || { echo "  AC01 plan steps are not exactly the three plain flag-gated ones"; ok=0; }
+    grep -qF "if: always() && env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML" \
+      || { echo "  AC01 results upload is not always-uploaded when flagged"; ok=0; }
     [ "$(grep -cF 'continue-on-error: true' "$AFFECTED_YML")" -eq 2 ] \
-      || { echo "  AC01 plan steps are not both continue-on-error"; ok=0; }
+      || { echo "  AC01 only the upload steps are continue-on-error"; ok=0; }
+    grep -qF 'org.dspace.testgraph.scheduler.ExecuteCommand' "$AFFECTED_YML" \
+      || { echo "  AC01 plan executor does not invoke ExecuteCommand"; ok=0; }
+    grep -qF -- '--plan "$PLAN_DIR/execution-plan.json"' "$AFFECTED_YML" \
+      || { echo "  AC01 plan executor does not consume the plan file"; ok=0; }
+    grep -qF -- '--universe "$UNIVERSE"' "$AFFECTED_YML" \
+      || { echo "  AC01 plan executor does not pass the universe"; ok=0; }
   fi
 
   # 12) the scripts this contract lives in stay syntactically valid.
