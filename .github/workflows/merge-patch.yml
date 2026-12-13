@@ -20,6 +20,10 @@
 #     still published whenever the index update itself succeeded. The job then
 #     fails at the end for the test failure. A failed index update publishes
 #     nothing and fails the job as well; the two outcomes are independent.
+#     Exception: the S4 report-validity backstop (no surefire/failsafe report at
+#     all, or a named affected class without one) still aborts the run. That is
+#     a validity guard, not a test outcome: an invalid run must never advance
+#     the baseline, so it publishes nothing and fails the job directly.
 #
 # Output: a new `impact-index` artifact (root-index.sqlite + built-from.txt set
 # to the pushed SHA), same name/path as impact-index.yml so every consumer
@@ -134,10 +138,12 @@ jobs:
           # workflow_dispatch input overrides it.
           BRANCH="${{ inputs.baseline_branch || github.ref_name }}"
           latest() {
-            # Newest successful run of $1 on $BRANCH that actually carries an
-            # `impact-index` artifact. A green merge-patch run can legitimately
-            # publish nothing (cold-start skip), so candidate selection is by
-            # artifact presence, not by conclusion.
+            # Newest run of $1 on $BRANCH that actually carries an
+            # `impact-index` artifact. A run can legitimately publish nothing
+            # (cold-start skip), and a *failed* run can still have published a
+            # valid baseline (MF-04: index maintenance is decoupled from test
+            # success), so candidate selection is by artifact presence, not by
+            # conclusion - do NOT filter on --status.
             #
             # Failure policy: the `gh run list` call may not be masked — an
             # auth/network failure must kill this step loudly, not be disguised
@@ -146,9 +152,9 @@ jobs:
             # still detected explicitly and aborts the step. Only a *genuine*
             # empty result (no runs, or runs with no `impact-index` artifact)
             # yields an empty string with exit 0.
-            cand="$(gh run list --repo "$GITHUB_REPOSITORY" --branch "$BRANCH" --status success \
+            cand="$(gh run list --repo "$GITHUB_REPOSITORY" --branch "$BRANCH" \
               --workflow "$1" --limit 20 --json databaseId --jq '.[].databaseId')"
-            # `cand` may be genuinely empty (cold branch: zero successful runs).
+            # `cand` may be genuinely empty (cold branch: zero runs).
             # A raw `printf '%s\n' "$cand"` would emit ONE blank line, making the
             # loop probe run "" and hit HTTP 404 — a hard failure on the exact
             # cold-start path this function exists to detect. Guard it (and blank
@@ -330,8 +336,10 @@ jobs:
           if [ "$BLAST" = "1" ]; then
             # Blast radius -> the index cannot bound the impact. Run the whole
             # reactor (verify covers both surefire UT and failsafe IT). A non-zero
-            # exit FAILS the run: losing all per-test coverage was the original
-            # false-green bug of this workflow.
+            # exit is recorded in TESTS_FAILED (MF-04), not fatal here: the
+            # coverage it did produce is merged and published below, and the
+            # final gate fails the job. Losing all per-test coverage was the
+            # original false-green bug of this workflow.
             echo "Blast-radius change -> running the FULL reactor (UT + IT)."
             $MVN -Ptest-class-graph -DskipUnitTests=false -DskipIntegrationTests=false \
               -DfailIfNoTests=false verify \

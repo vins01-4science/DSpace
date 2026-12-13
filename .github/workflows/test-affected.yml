@@ -63,15 +63,18 @@ jobs:
         run: |
           BASE_BRANCH="${{ github.event.pull_request.base.ref }}"
           RUN_ID=""
-          # Newest successful run on a branch that ACTUALLY carries the
-          # impact-index artifact. A green merge-patch run can legitimately
-          # publish nothing (cold skip), so conclusion alone is not enough.
+          # Newest run on a branch that ACTUALLY carries the impact-index
+          # artifact. A run can legitimately publish nothing (cold skip) and a
+          # *failed* run can still have published a valid baseline (MF-04:
+          # index maintenance is decoupled from test success), so conclusion
+          # alone is not enough - and must not be filtered on: selection is by
+          # artifact presence.
           # Genuine gh failures abort the step (auth/network must not be
           # disguised as "no baseline").
           latest() { # $1=workflow file, $2=branch -> run id or empty
             local cand id names
             cand="$(gh run list --repo "$GITHUB_REPOSITORY" --branch "$2" \
-              --status success --workflow "$1" --limit 20 \
+              --workflow "$1" --limit 20 \
               --json databaseId --jq '.[].databaseId')" || {
                 echo "!! gh run list failed for $1 on $2" >&2; return 1; }
             [ -z "$cand" ] && return 0
