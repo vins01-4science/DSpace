@@ -3,15 +3,16 @@
 - **Date:** 2026-12-13
 - **Branch:** `task/test-class-graph-phase0` (tracks
   `vins-fork/task/test-class-graph-phase0`)
-- **Tip:** `1a790baa8c6` locally. The two throwaway probe commits
-  `5a98b153c6f`, `dcb5cb773fe` were dropped locally; the remote still has them
-  until a force push.
-- **Pushed commits above `3faa5f1e7b5`:** `94e1d99de69`, `d782581f650`,
-  `3652bda4444`, `9e7c6613c15`, `9d7ce0099f3`, `1a790baa8c6` (the remote also
-  carries the two throwaway probes on top).
-- **Working tree:** clean after this docs commit; untracked local notes:
-  `A2-REFERENCES.md`, `ROUND3-ADVERSARIAL-REVIEW.md`, `ROUND4-FIX-PLAN.md` at the
-  root and `tools/test-graph/docs/HANDOFF.md`
+- **Tip:** `e28495bc508` is the code tip (the M4, M5 and M6 feature branches
+  merged on top of `1a790baa8c6`); this documentation update is committed on
+  top of it. The GitHub evidence sections below were measured at the
+  `9d7ce0099f3`/`1a790baa8c6` snapshot. Remote tracking state was not
+  re-checked in this pass; the two throwaway probe commits `5a98b153c6f`,
+  `dcb5cb773fe` were dropped locally and may remain on the remote until a
+  force push.
+- **Working tree:** the documentation changes of this pass are committed;
+  untracked local notes: `A2-REFERENCES.md`, `ROUND3-ADVERSARIAL-REVIEW.md`,
+  `ROUND4-FIX-PLAN.md` at the root and `tools/test-graph/docs/HANDOFF.md`
 - **Latest baseline artifact:** format-v1 `impact-index` from run `49113938816`
   (SUCCESS, ~16 min, tip `9d7ce0099f3`): `root-index.sqlite` 51,650,560 bytes,
   `meta.format_version=1`, `PRAGMA user_version=1`, 5,184 tests, 27,975 class
@@ -24,12 +25,12 @@
 | Milestone | Status | Evidence |
 | --- | --- | --- |
 | M0 Baseline | **Partial** | `BASELINE.md` §§1-9; open: CI timings, analysis-vs-bootstrap, recall baseline, packaging decision, savings target |
-| M1 Execution plan model | **Partial** | `scheduler/`: `ExecutionPlan`/`ExecutionCandidate`/`ExecutionWave`, `TestType`, `ImpactReason`, `FallbackReason`, `PlanValidator`, `PlanSerializer`, `ExecutionPlanBuilder`, `MavenRunnerAdapter`; 162 JUnit green. Not wired into `TestGraph.java`/`affected.sh`. |
-| M2 Speculative scheduler | **Partial** | `TestRunner`, `TestExecutionTask`/`Result`, `WaveExecutor`, `SpeculativeScheduler`, `WaveDispatcher`; fake runner only; MF-09 group-verdict false-green risk; no worker pool |
+| M1 Execution plan model | **Partial** | `scheduler/`: `ExecutionPlan`/`ExecutionCandidate`/`ExecutionWave`, `TestType`, `ImpactReason`, `FallbackReason`, `PlanValidator`, `PlanSerializer`, `ExecutionPlanBuilder`, `MavenRunnerAdapter`, `PlanCommand` (emits a validated plan JSON from a selection). Still not wired into `TestGraph.java`/`affected.sh`. |
+| M2 Speculative scheduler | **Partial** | `SpeculativeScheduler`, `WaveExecutor`, `WaveDispatcher`, `TestExecutionTask`, `TestExecutionResult`, `MavenTestRunner`, `MavenRunnerAdapter`. MF-09 is fixed **in the scheduler**: per-class Surefire/Failsafe report verdicts, stale-report purge, path confinement, 64 MB report cap, exit code only as a downgrade; `WaveExecutor` merges duplicate verdicts by `ExecutionState` precedence. Not wired into `affected.sh` or the CI gate (the gate keeps its own per-FQCN report assertion). |
 | M3 Historical intelligence | **Partial** | `TestHistoryRepository` (separate SQLite, versioned schema), `FlakyTestAnalyzer`, `RiskWeights`/`Inputs`/`Scorer`, `PriorityScore`/`Calculator`; not used by scheduling |
-| M4 Parallel/resource-aware | **Missing** | no worker pool, resource locks or report aggregation |
-| M5 Metrics/shadow/replay | **Missing** | no metrics report, shadow mode or replay harness |
-| M6 CI rollout | **Missing** | no plan generation, feature flag or plan-driven runs in `test-affected.yml`; only CI hardening landed |
+| M4 Parallel/resource-aware | **Partial** | Merge `15d2d17f1a1`: `WorkerPool` (UT/IT capacities, failure handling), `ModuleExecutionGroup`, `ResourceDescriptor`, `ResourceLockManager` (lock-order inversion detection) + their tests. Not integrated into `SpeculativeScheduler`/`WaveExecutor`; no report aggregator beyond `MavenTestRunner`'s per-class parsing. |
+| M5 Metrics/shadow/replay | **Partial** | Merge `3c8984078f1`: `MetricsReport`, `MetricsCollector` (all 13 SPEC §11 metrics), `RecallStatistics` (Clopper-Pearson lower bound, exact sizing), `ShadowComparison`, `CorpusManifest`, `docs/VALIDATION-PROTOCOL.md` + tests. Not integrated into the pipeline; no replay has been executed. |
+| M6 CI rollout | **Partial** | Merge `e28495bc508`: `PlanCommand`, `TEST_GRAPH_PLAN` (default `false`) in `test-affected.yml` with plan artifact upload and `continue-on-error`, AC01/AC02 probes in `run-local-checks.sh`. The plan never decides which tests run: the legacy arms still do, so there is no plan-driven execution yet. |
 
 ## Delivered infrastructure
 
@@ -43,16 +44,17 @@
 - **CI hardening:** scheduler JUnit tests in `tooling-checks.yml` (JDK 21),
   `SOURCE_COMMIT` wiring, `built-from` ancestry validation, SHA validation and
   random heredoc delimiter, exact-FQCN report assertion with simple-name floor,
-  stale report purge in `merge-patch.yml`, exit-3 handling for a legacy baseline.
+  stale report purge in `merge-patch.yml`, exit-3 handling for a legacy baseline,
+  and AC01/AC02 probes for the default-off M6 plan step (`run-local-checks.sh`).
 
 ## Validation (last results, 2026-12-13)
 
 | Command | Result |
 | --- | --- |
-| `mvn -f tools/test-graph/pom.xml test` | 162 tests, 0 failures, 0 errors, 0 skipped (Surefire reports 13:22; not re-run in this docs pass) |
-| `bash tools/test-graph/tests/run-index-checks.sh` | 167 passed, 0 failed (exit 0) |
-| `bash tools/test-graph/tests/run-spring-annotation-checks.sh` | 8 passed, 0 failed (exit 0) |
-| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED (exit 0, run alone) |
+| `mvn -f tools/test-graph/pom.xml test` | 344 tests, 0 failures, 0 errors, 0 skipped (run on the merged tree in this pass) |
+| `bash tools/test-graph/tests/run-index-checks.sh` | 167 passed, 0 failed (run inside the full harness below) |
+| `bash tools/test-graph/tests/run-spring-annotation-checks.sh` | 8 passed, 0 failed (run inside the full harness below) |
+| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED (204 PASS lines, 0 FAIL, exit 0; run on the merged tree in this pass) |
 
 A concurrent run of the three harnesses produced one transient `R2 affected.sh
 run crashed`; sequential runs pass (root cause not investigated).
@@ -62,8 +64,9 @@ run crashed`; sequential runs pass (root cause not investigated).
 - **Actions:** had been disabled on the fork; re-enabled around 13:10 UTC on
   2026-12-13. Push and `pull_request` workflows run afterwards.
 - **Push:** feature commits to `vins-fork/task/test-class-graph-phase0`,
-  local tip `1a790baa8c6`. The remote also carried two throwaway probe commits
-  (`5a98b153c6f`, `dcb5cb773fe`), dropped locally and pending a force push.
+  local tip `1a790baa8c6` at that time (now `e28495bc508`). The remote also
+  carried two throwaway probe commits (`5a98b153c6f`, `dcb5cb773fe`), dropped
+  locally and pending a force push.
 - **Impact Index (baseline), run `49113938816`:** SUCCESS in ~16 min. New
   `root-index.sqlite`: 51,650,560 bytes, built-from `9d7ce0099f3`,
   `meta.format_version=1`, `meta.source_commit=9d7ce0099f3`,
@@ -117,22 +120,26 @@ run crashed`; sequential runs pass (root cause not investigated).
 
 ## Next actions (top 5)
 
-1. Parse Surefire/Failsafe reports per class in `WaveExecutor` and fail a
-   selected-but-absent class instead of trusting the group exit code (MF-09,
-   top development item).
-2. Build the M5 shadow mode, metrics report and replay harness to measure
+1. Wire `MavenTestRunner` into `affected.sh`/the CI gate so the per-class
+   verdicts replace the group exit code (MF-09 residual), then integrate
+   `WorkerPool`/`ResourceLockManager` into `SpeculativeScheduler`/`WaveExecutor`
+   (M4).
+2. Publish the M5 metrics report (all 13 SPEC §11 metrics are already
+   computed) and run a first replay over `CorpusManifest` entries to measure
    recall and the selection ratio (M5, M0 recall baseline).
 3. Exercise the remaining PR-gate paths with the v1 baseline: full-suite
    fallback and merge-patch (MF-11; selective UT is verified by PR #26 and
    selective IT by PR #29).
-4. Wire the plan into `test-affected.yml` behind a default-off flag with
-   rollback, and add the AC01 compatibility test (M6, MF-06); close the M0 gate
-   items (packaging decision, savings target) as they land.
-5. Force-push the branch to drop the two throwaway probe commits from the
-   remote (already dropped locally).
+4. Enable `TEST_GRAPH_PLAN` on a probe PR and audit the uploaded plan against
+   the legacy selection (M6); keep the default off until then.
+5. Close the M0 gate items (packaging decision, savings target) and force-push
+   the branch to drop the two throwaway probe commits from the remote.
 
 ## Blockers and open risks
 
+- M2, M4 and M5 are in-tree only: the scheduler's per-class verdicts, the
+  worker pool/resource locks and the metrics primitives are not integrated, so
+  CI behavior is unchanged (MF-09 residual, STATUS milestones above).
 - `pull_request_target` startup resumed on 2026-12-13 after a user
   intervention, but the cause is unknown, so a recurrence cannot be excluded
   (MF-13, fixed externally with cause undetermined).
@@ -141,6 +148,4 @@ run crashed`; sequential runs pass (root cause not investigated).
   this is the remaining S1 enforcement gap (MF-14 residual).
 - PR-gate pickup of the format-v1 baseline is verified for the selective UT and
   IT paths; full-suite fallback and merge-patch remain unverified (MF-11).
-- M0 gate open while M1-M3 are delivered (MF-05).
-- M2 group verdict can report a false green until reports are parsed per class
-  (MF-09).
+- M0 gate open while M1-M6 code is delivered (MF-05).

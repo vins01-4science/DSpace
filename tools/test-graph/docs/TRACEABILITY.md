@@ -3,13 +3,16 @@
 - **Repository:** DSpace/DSpace as configured by the `DSpace` remote (the
   checkout also has `origin` = 4Science/DSpace and `vins-fork` =
   vins01-4science/DSpace). The branch's upstream is
-  `vins-fork/task/test-class-graph-phase0` (3faa5f1e7b5), i.e. the
+  `vins-fork/task/test-class-graph-phase0`, i.e. the
   `vins01-4science/DSpace` identity named in `PLAN.md`.
-- **Branch:** `task/test-class-graph-phase0` (4 local commits, not pushed).
-- **Baseline:** HEAD `9e7c6613c15` (2026-12-13).
+- **Branch:** `task/test-class-graph-phase0` at local HEAD `e28495bc508`
+  (2026-12-13), which merges the M2/M4/M5/M6 feature branches.
+- **Baseline:** HEAD `e28495bc508` (2026-12-13).
 - **Sources:** `SPEC.md` (§8, §11, §12), `PLAN.md` (M0–M6, §10 Testing
-  Strategy), `BASELINE.md`, `STATUS.md`, `tools/test-graph/tests/run-local-checks.sh`,
-  `run-index-checks.sh`, `run-spring-annotation-checks.sh`.
+  Strategy), `BASELINE.md`, `STATUS.md`, `VALIDATION-PROTOCOL.md`,
+  `tools/test-graph/tests/run-local-checks.sh`, `run-index-checks.sh`,
+  `run-spring-annotation-checks.sh`, and the scheduler test suite under
+  `tools/test-graph/src/test/java/org/dspace/testgraph/scheduler/`.
 - **Rule:** every TEST entry is either an executable check that exists in this
   checkout or is marked as planned/none. Nothing is counted as covered because
   it is described.
@@ -62,36 +65,38 @@ closed; the XML/property path is unchanged.
 
 ## 2. SPEC §11 — Observability metrics
 
-SPEC §11 lists 13 required metrics. PLAN M5 is the owning milestone. M5 still
-has no implementation: M1–M3 scheduler sources exist (committed at
-`d782581f650`), but no metrics report is produced or published. The only
-execution counters are `affected.sh`'s printed/CSV selection counts.
+SPEC §11 lists 13 required metrics. PLAN M5 is the owning milestone. The M5
+primitives are now in tree (`MetricsReport`, `MetricsCollector`,
+`RecallStatistics`, `ShadowComparison`, `CorpusManifest` + tests, merge
+`3c8984078f1`), with `docs/VALIDATION-PROTOCOL.md` pre-registered. Nothing
+publishes the report yet and no replay has been executed, so the rows below
+are PARTIAL: computed by `MetricsCollector` and unit-tested, not wired into CI.
 
 | SPEC §11 metric | PLAN M5 reference | TEST / implementation | Status |
 | --- | --- | --- | --- |
-| Total available tests | Required metrics list (`totalTests`) | None yet. `split-tests.sh` enumerates classes per module but publishes no metric. | **MISSING** |
-| Selected tests | `selectedTests`; task "Add selected-test metrics" | `affected.sh` prints counts and writes `ut.csv`/`it.csv`/`ut-fqcn.csv`/`it-fqcn.csv` (`affected.sh:303-314`); the PR workflow uploads the `affected-tests` artifact. No structured report. | **PARTIAL** |
-| Executed tests | `executedTests` | None aggregated (raw Surefire/Failsafe XML only; `TestExecutionResult` carries durations but no report). | **MISSING** |
-| Skipped tests | `skippedTests`; task "Add skipped-test metrics" | `TestExecutionResult.skipped()` exists for empty commands, but no report. | **MISSING** |
-| Selection percentage | Task "Add precision calculation ... and selection ratio"; not in the required metrics list | None. | **MISSING** |
-| CI duration | `executionDuration`; task "Add execution-duration metrics" | None in-repo (Actions run duration only). | **MISSING** |
-| First feedback duration | `firstFeedbackDuration` | None. | **MISSING** |
-| Average test duration | No explicit PLAN metric (M3 "average duration" is history, Phase 2) | M3 records durations and a rolling average (`TestHistory.averageDurationMs`), but no M5 metric is published. | **MISSING** |
-| Full-suite fallback frequency | `fallbackRate`; task "Add fallback metrics" | None. | **MISSING** |
-| Mapping coverage | `mappingCoverage` | None. | **MISSING** |
-| Precision | `precision`; task "Add precision calculation (reported, not gated)" | None. | **MISSING** |
-| Recall | `recall`; task "Add recall evaluation with rerun-based ground truth ... Clopper-Pearson lower bound" | None. | **MISSING** |
-| Regression escape rate | No PLAN task | None. | **MISSING** |
+| Total available tests | Required metrics list (`totalTests`) | `MetricsReport.totalTests`; explicit universe in `MetricsCollector.collect` (`MetricsCollectorTest.mappingCoverageUsesTheExplicitUniverseWhenProvided`). No publisher. | **PARTIAL** |
+| Selected tests | `selectedTests`; task "Add selected-test metrics" | `MetricsReport.selectedTests` from the plan identities (`MetricsCollectorTest.emptyResultsStillReportTheSelectionAgainstTheUniverse`, `duplicateSelectedIdentitiesCountOnce`); `affected.sh` still writes the CSV selection. | **PARTIAL** |
+| Executed tests | `executedTests` | `MetricsReport.executedTests` (`MetricsCollectorTest.countsTerminalStates`). | **PARTIAL** |
+| Skipped tests | `skippedTests`; task "Add skipped-test metrics" | `MetricsReport.skippedTests` (`MetricsCollectorTest.countsTerminalStates`, `skippedRowsAreNotPricedWithHistory`). | **PARTIAL** |
+| Selection percentage | Task "Add precision calculation ... and selection ratio"; not in the required metrics list | `MetricsReport.selectionPercentage = 100 * selected / universe` (`MetricsCollectorTest.coverageIsOneOnlyWhenTheUniverseEqualsTheSelection`). | **PARTIAL** |
+| CI duration | `executionDuration`; task "Add execution-duration metrics" | `MetricsReport.executionDuration` summed over executed results (`MetricsCollectorTest.countsTerminalStates`). | **PARTIAL** |
+| First feedback duration | `firstFeedbackDuration` | `MetricsReport.firstFeedbackDuration` (`MetricsCollectorTest.firstFeedbackIsTheFirstResultInCompletionOrder`). | **PARTIAL** |
+| Average test duration | No explicit PLAN metric (M3 "average duration" is history, Phase 2) | `MetricsReport.averageTestDuration = executionDuration / executedTests` (`MetricsCollectorTest.historicalDurationsFillUnmeasuredResults`). | **PARTIAL** |
+| Full-suite fallback frequency | `fallbackRate`; task "Add fallback metrics" | `MetricsReport.fallbackRate` from the plan reason (`MetricsCollectorTest.fallbackRateIsDerivedFromThePlanReason`). | **PARTIAL** |
+| Mapping coverage | `mappingCoverage` | `MetricsReport.mappingCoverage` (`MetricsCollectorTest.mappingCoverageUsesTheExplicitUniverseWhenProvided`). | **PARTIAL** |
+| Precision | `precision`; task "Add precision calculation (reported, not gated)" | `MetricsReport.precision` from `MetricsCollector.GroundTruth` (`MetricsCollectorTest.precisionRecallAndEscapeRateComeFromGroundTruth`). | **PARTIAL** |
+| Recall | `recall`; task "Add recall evaluation with rerun-based ground truth ... Clopper-Pearson lower bound" | `MetricsReport.recall` (`MetricsCollectorTest.precisionRecallAndEscapeRateComeFromGroundTruth`); `RecallStatisticsTest` checks the bound against reference beta quantiles. | **PARTIAL** |
+| Regression escape rate | No PLAN task | `MetricsReport.regressionEscapeRate` (`MetricsCollectorTest.precisionRecallAndEscapeRateComeFromGroundTruth`). | **PARTIAL** |
 
 ### Supporting §11 requirements (shadow validation)
 
 | Requirement | PLAN reference | TEST / implementation | Status |
 | --- | --- | --- | --- |
-| Ground truth: rerun, flaky excluded, root-cause taxonomy | M5 task "recall evaluation with rerun-based ground truth"; validation-protocol task | None. | **MISSING** |
-| Clopper–Pearson lower bound / statistical sufficiency | M5 recall task; DoD | None. | **MISSING** |
-| Historical-replay harness and corpus rules | M5 "Build the historical-replay harness"; "Write the validation protocol" | None. | **MISSING** |
-| Shadow mode selective-vs-full comparison | M5 "Introduce shadow execution mode"; "Add full-suite comparison" | None. | **MISSING** |
-| Shadow-mode cost, sample rate, timeout budget | M5 "Budget shadow-mode CI cost..." | None. | **MISSING** |
+| Ground truth: rerun, flaky excluded, root-cause taxonomy | M5 task "recall evaluation with rerun-based ground truth"; validation-protocol task | `ShadowComparison` classifies false negatives and excludes rerun-pass flaky ones (`ShadowComparisonTest.rerunPassMarksTheFalseNegativeFlaky`, `recordedInfrastructureCauseIsNotUnexplained`, `missedDependencyIsASelectionDefectEvenIfExplained`); no replay executed. | **PARTIAL** |
+| Clopper–Pearson lower bound / statistical sufficiency | M5 recall task; DoD | `RecallStatistics.clopperPearsonLowerBound` / `failureEventsForLowerBound` (`RecallStatisticsTest.failureEventsAreSizedOnTheExactClopperPearsonBound`); verified against scipy/mpmath reference values in tests. | **PARTIAL** |
+| Historical-replay harness and corpus rules | M5 "Build the historical-replay harness"; "Write the validation protocol" | `VALIDATION-PROTOCOL.md` (pre-registered) and `CorpusManifest` / `CorpusManifestTest` (schema, window, minimum size); no harness that replays PRs. | **PARTIAL** |
+| Shadow mode selective-vs-full comparison | M5 "Introduce shadow execution mode"; "Add full-suite comparison" | `ShadowComparison.compare` (`ShadowComparisonTest`); no shadow mode in the pipeline. | **PARTIAL** |
+| Shadow-mode cost, sample rate, timeout budget | M5 "Budget shadow-mode CI cost..." | `VALIDATION-PROTOCOL.md` §8 (10% sample, 360-minute job timeout, 20 runs/month); not configured in any workflow. | **PARTIAL** |
 
 ---
 
@@ -103,17 +108,17 @@ criterion even though the brief listed AC01–AC10.
 
 | AC | Phase | Requirement (abridged) | PLAN reference | TEST evidence | Status |
 | --- | --- | --- | --- | --- | --- |
-| AC01 | 1 | Existing workflows keep working without the new scheduler. | M6 rollout behind a flag (default off); PLAN §13 release criteria. | Legacy workflows remain the entry points; no explicit compatibility regression test. | **PARTIAL** |
+| AC01 | 1 | Existing workflows keep working without the new scheduler. | M6 rollout behind a flag (default off); PLAN §13 release criteria. | AC01 harness probe (`ac01` in `run-local-checks.sh`, PASS 2026-12-13): the legacy decision body never reads `TEST_GRAPH_PLAN`/`execution-plan`/`PlanCommand`, all legacy arms issue the same Maven invocations, `affected.sh` keeps its four-file contract, and exactly the two plan steps are flag-gated (`'false'` default) and `continue-on-error`. Not a live flag-off CI run. | **COVERED** (probe) |
 | AC02 | 1 | A production-class change selects tests found through coverage + dependency graph. | Existing TestGraph; M1 consumes `(module, FQCN)`. | Harness F3 stubs the Java tool (tests changed-test provenance only); R2 asserts the Java arm calls `refine`; no end-to-end selection fixture. Planned: PLAN §10 #1–#3. | **PARTIAL** |
 | AC03 | 1 | Indirect dependencies are included. | Existing reverse BFS over `class_refs`. | Harness R3 verifies dynamic-dispatch edges are extracted; no end-to-end transitive-selection fixture. Planned: PLAN §10 #2–#3. | **PARTIAL** |
-| AC04 | 1 | UT and IT use their respective Maven filters. | Existing `-Dtest`/`-Dit.test`; M1 `TestType`; M6 plan-driven runs. | Harness F3 (`FooIT` → `it.csv`); `MavenRunnerAdapterTest` builds both commands (162 JUnit green, 2026-12-13). Surefire/Failsafe filtering never executed here. | **PARTIAL** |
-| AC05 | 2 | Wave 1 runs while deeper analysis continues. | M2. | `SpeculativeScheduler` accepts late waves while a group runs (`lateWaveSubmittedWhileRunningExecutesAfterItWithoutCancellingIt`); no asynchronous analysis orchestration, no CI wiring. | **PARTIAL** (M2 code only) |
-| AC06 | 2 | Monotonic selection; Phase 1: fallback may only widen. | M2; PLAN §10 #19. | `CandidateMergerTest` (monotonic merge); `fallbackAfterWaveOneWidensWithoutRerunningCompletedTests`. The Phase-1 widening rule is tested only at unit level. | **PARTIAL** (M2 code only) |
+| AC04 | 1 | UT and IT use their respective Maven filters. | Existing `-Dtest`/`-Dit.test`; M1 `TestType`; M6 plan-driven runs. | Harness F3 (`FooIT` → `it.csv`); `MavenRunnerAdapterTest` builds both commands (344 JUnit green, 2026-12-13). Surefire/Failsafe filtering never executed here. | **PARTIAL** |
+| AC05 | 2 | Wave 1 runs while deeper analysis continues. | M2. | `SpeculativeScheduler` accepts late waves while a group runs (`lateWaveSubmittedWhileRunningExecutesAfterItWithoutCancellingIt`); `WaveExecutor` keeps per-identity verdicts of one group (`keepsPerIdentityVerdictsOfOneGroup`). No asynchronous analysis orchestration, no CI wiring. | **PARTIAL** (M2 code only) |
+| AC06 | 2 | Monotonic selection; Phase 1: fallback may only widen. | M2; PLAN §10 #19. | `CandidateMergerTest` (monotonic merge); `fallbackAfterWaveOneWidensWithoutRerunningCompletedTests`, `failureIsPreservedWhenLaterWaveResubmitsTheIdentity`, `duplicateVerdictsKeepTheHighestPrecedenceSoAFailureIsNeverLost`. The Phase-1 widening rule is tested only at unit level. | **PARTIAL** (M2 code only) |
 | AC07 | 1 | Invalid/incomplete analysis triggers conservative execution. | Existing blast/`force_full`/module fallback; M1 plan validation; M6. | Harness S5, S10, R0, S9; plan-level fallback not implemented yet. | **PARTIAL** |
-| AC08 | 2 | Conflicting IT resources are protected by scheduling. | M4; concurrency tests in PLAN §10. | None. | **DEFERRED** (M4) |
-| AC09 | 1 | Every execution exposes selected/skipped tests, reasons, durations. | M5 (reports), M6 (metrics publication). | None. | **MISSING** |
-| AC10 | 1 | Support comparison against a complete test-suite execution. | M5 shadow mode. | None. | **MISSING** |
-| AC11 | 1 | Plan deterministic, schema-valid, `(module, FQCN)` identity (user-authored; beyond the AC01–AC10 brief). | M1. | 162 JUnit tests green (Surefire reports, 2026-12-13T13:22): `ExecutionPlanModelTest`, `ExecutionPlanTest`, `MavenRunnerAdapterTest`, `PlanSerializerTest`, `PlanValidatorTest`, `ExecutionPlanBuilderTest`, `TestIdentityTest`. | **COVERED** |
+| AC08 | 2 | Conflicting IT resources are protected by scheduling. | M4; concurrency tests in PLAN §10. | M4 primitives: `ResourceLockManagerTest.acquireIsExclusiveAcrossThreads`, `oppositeRequestOrdersDoNotDeadlock`, `holdAndWaitInversionFailsFastAndReleasesPartialAcquisitions`; `WorkerPoolTest.unitAndIntegrationCapacityAreIndependent`. Not integrated into the scheduler, no IT validation suite. | **PARTIAL** (M4 primitives only) |
+| AC09 | 1 | Every execution exposes selected/skipped tests, reasons, durations. | M5 (reports), M6 (metrics publication). | `MetricsReport`/`MetricsCollector` carry selected/skipped/executed counts and durations (`MetricsCollectorTest`); plan candidates carry `ImpactReason`. No execution path publishes the report. | **PARTIAL** |
+| AC10 | 1 | Support comparison against a complete test-suite execution. | M5 shadow mode. | `ShadowComparison.compare` classifies selective vs full-suite outcomes (`ShadowComparisonTest`); no shadow mode or full-suite comparison in CI. | **PARTIAL** |
+| AC11 | 1 | Plan deterministic, schema-valid, `(module, FQCN)` identity (user-authored; beyond the AC01–AC10 brief). | M1. | 344 JUnit tests green (2026-12-13): `ExecutionPlanModelTest`, `ExecutionPlanTest`, `MavenRunnerAdapterTest`, `PlanSerializerTest`, `PlanValidatorTest`, `ExecutionPlanBuilderTest`, `PlanCommandTest`, `TestIdentityTest`. | **COVERED** |
 
 ---
 
@@ -128,6 +133,10 @@ existing milestone task):
    impact-analysis engine (annotation attribute visitor, `94e1d99de69`) and
    closed as MF-01; `@DynamicPropertySource` stays a conservative wildcard.
 2. Database-migration impact → propose M1 impact model (currently fallback only).
-3. Average test duration, regression escape rate, and selection percentage in
-   the required metric set → M5.
-4. Per-class Surefire/Failsafe verdicts in the scheduler → M2 follow-up (MF-09).
+3. PLAN M5's required-metrics block still omits average test duration and
+   regression escape rate, and selection percentage is only a task line; the
+   M5 code now computes all 13 SPEC §11 metrics (`MetricsReport`), so this is a
+   PLAN-text update (MF-02 residual).
+4. ~~Per-class Surefire/Failsafe verdicts in the scheduler~~ → delivered by
+   `MavenTestRunner` (M2, MF-09); residual: wire it into `affected.sh`/the CI
+   gate.

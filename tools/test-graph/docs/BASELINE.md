@@ -193,12 +193,13 @@ carries the artifact.
 - S10: merge-patch must not skip (and advance `built-from`) for a non-doc change.
 - S9: a tool exiting non-zero with no stderr must not yield a silent empty set.
 
-The harness at HEAD runs 19 checks: the areas above plus
+The harness at HEAD (`e28495bc508`) runs the areas above plus
 R0–R3 (reflection safety net, string/border analysis, method-level refine
 wiring, dynamic-dispatch edges), S7 (per-invocation coverage keys),
 S12 (unsharded annotation-bearing test classes), S14 (actions pinned by commit
-SHA), S1 (gate-integrity + CODEOWNERS) and G6 (stale test-key pruning). In the
-current worktree G6 fails; see §7.
+SHA), S1 (gate-integrity + CODEOWNERS), G6 (stale test-key pruning) and
+AC01/AC02 (M6 flag-off compatibility and plan-step mapping). `run-local-checks.sh`
+reports 204 PASS lines, 0 FAIL and exit 0 (2026-12-13; see §7).
 
 ## 7. Baseline metrics
 
@@ -244,9 +245,11 @@ Consumer check against the format-v1 artifact: `affected.sh` on a
 selection; `impacted --file ItemServiceImpl.java` exits 0 and returns 4,512
 tests. The PR gate accepted it on PR #26 (run `49119540425`, SUCCESS 4m31s):
 31 reactor modules, selective UT-only arm, no fallback arm, 1 test / 0
-failures in 2.9s. A Test Affected run on PR #25 (run `49114358378`) completed
-with failure after 40:59 min on the legacy baseline, after a full-reactor
-fallback (2 test failures). The IT path and merge-patch remain unverified (see
+failures in 2.9s. The selective IT path is verified on PR #29 (run
+`49122750106`, SUCCESS 4m53s, 1 IT selected, 2 tests green, no fallback). A
+Test Affected run on PR #25 (run `49114358378`) completed with failure after
+40:59 min on the legacy baseline, after a full-reactor fallback (2 test
+failures). Merge-patch and the full-suite fallback path remain unverified (see
 `STATUS.md`).
 
 The legacy artifact has no `meta.format_version`/`source_commit`/`content_hash`,
@@ -268,24 +271,20 @@ Still missing:
 - Fallback frequency across PR runs.
 - Cost of the 2.78× artifact-size growth on upload/download time and quota.
 
-The local regression harness is not blocked. At HEAD `9e7c6613c15`,
+The local regression harness is not blocked. At HEAD `e28495bc508`,
 run sequentially on 2026-12-13 (exit code in parentheses):
 
 | Command | Last result |
 | --- | --- |
 | `bash tools/test-graph/tests/run-index-checks.sh` | 167 passed, 0 failed (0) |
 | `bash tools/test-graph/tests/run-spring-annotation-checks.sh` | 8 passed, 0 failed (0) |
-| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED (0) |
+| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED, 204 PASS lines (0) |
 
-The scheduler JUnit suite has 162 tests in Surefire reports with 0 failures,
-0 errors and 0 skips (reports timestamped 2026-12-13T13:22; the suite was not
-re-executed during the documentation pass because the `ctx_execute` sandbox
-fails with a `context.db` schema mismatch, version 10 vs expected 6. That is a
-sandbox/tooling failure, unrelated to the shell harness). Running the three
-harnesses concurrently produced one transient `R2 affected.sh run crashed`;
-the root cause was not investigated and is not reproduced by sequential runs.
-G6 passes in the current worktree; the "G6 fails" sentence at the end of §6 is
-superseded.
+The scheduler JUnit suite has 344 tests with 0 failures, 0 errors and 0 skips
+(`mvn -f tools/test-graph/pom.xml test`, re-executed on the merged tree
+2026-12-13). Running the three harnesses concurrently produced one transient
+`R2 affected.sh run crashed`; the root cause was not investigated and it is not
+reproduced by sequential runs. G6 passes in the current worktree.
 
 ## 8. Gap analysis against `SPEC.md`
 
@@ -296,17 +295,17 @@ Already present:
   separation; blast-radius and reflection fallbacks; touched-module fallback;
   PR-gate backstops; regression harness.
 
-Missing (maps to milestones):
+Delivered since this snapshot (in tree; integration varies) or still missing:
 
-| Gap | Milestone |
-| --- | --- |
-| `ExecutionPlan` / `ExecutionCandidate` / `ExecutionWave` model and validation | M1 |
-| Wave-based speculative scheduler, dedup, monotonic merge, Maven adapter | M2 |
-| `TestExecution` / `TestHistory` tables, risk scoring | M3 |
-| Worker pool, resource locks, report aggregation | M4 |
-| Metrics (precision/recall/fallback), shadow mode | M5 |
-| Wave integration in `test-affected.yml` | M6 |
-| Schema version marker / compatibility check beyond `reflection_sites` | M1 (plan) + M3 (DB) |
+| Gap | Milestone | Status at `e28495bc508` |
+| --- | --- | --- |
+| `ExecutionPlan` / `ExecutionCandidate` / `ExecutionWave` model and validation | M1 | Delivered and unit-tested (`ExecutionPlanModelTest`, `PlanValidatorTest`, `PlanSerializerTest`). |
+| Wave-based speculative scheduler, dedup, monotonic merge, Maven adapter | M2 | Delivered in tree (`SpeculativeScheduler`, `WaveExecutor`, `MavenTestRunner`); not wired into `affected.sh`. |
+| `TestExecution` / `TestHistory` tables, risk scoring | M3 | Delivered; not used by scheduling. |
+| Worker pool, resource locks, report aggregation | M4 | `WorkerPool`, `ResourceDescriptor`, `ResourceLockManager`, `ModuleExecutionGroup` delivered; not integrated. No `ReportAggregator`: `MavenTestRunner` parses per-class reports. |
+| Metrics (precision/recall/fallback), shadow mode | M5 | `MetricsReport`, `MetricsCollector`, `RecallStatistics`, `ShadowComparison`, `CorpusManifest` delivered; not integrated, no replay run. |
+| Wave integration in `test-affected.yml` | M6 | Plan artifact behind the default-off `TEST_GRAPH_PLAN` flag; the legacy arms still decide what runs. |
+| Schema version marker / compatibility check beyond `reflection_sites` | M1 (plan) + M3 (DB) | Delivered: `meta.format_version=1` + exit-code-3 contract for legacy/mismatched indexes. |
 
 ## 9. M0 Definition of Done status
 
@@ -319,12 +318,13 @@ Missing (maps to milestones):
 - [ ] Packaging model for `tools/test-graph/` decided (multi-file Java on JDK 21 needs compilation).
 - [ ] Savings target and Phase 2 go/no-go criteria defined.
 - [x] `run-local-checks.sh` executed green on a machine with the tool jars
-  (at `9e7c6613c15`, 2026-12-13: ALL LOCAL CHECKS PASSED; `run-index-checks.sh`
-  167 passed, `run-spring-annotation-checks.sh` 8 passed; see §7).
+  (at `e28495bc508`, 2026-12-13: ALL LOCAL CHECKS PASSED, 204 PASS lines;
+  `run-index-checks.sh` 167 passed, `run-spring-annotation-checks.sh` 8 passed;
+  see §7).
 
-Status 2026-12-13: the M1–M3 scheduler code exists in `tools/test-graph`
-(commits `d782581f650`, `3652bda4444`) while CI timings, recall, packaging and
-the savings target remain open, so the M0 gate above is not formally closed
+Status 2026-12-13: the M1–M6 code exists in `tools/test-graph` (merged at
+`e28495bc508`) while CI timings, recall, packaging and the savings target
+remain open, so the M0 gate above is not formally closed
 (`OPEN-FINDINGS.md` MF-05).
 
 M1 does not start until every unchecked item above is closed (see PLAN M0).

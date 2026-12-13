@@ -184,7 +184,7 @@ Execute test waves progressively without waiting for the entire impact-analysis 
 - [x] Implement monotonic candidate merging.
 - [x] Implement execution status tracking.
 - [x] Implement failure propagation.
-- [ ] Implement Maven execution adapters.
+- [x] Implement Maven execution adapters.
 - [x] Preserve UT/IT separation.
 
 ### Suggested classes
@@ -292,15 +292,15 @@ Improve execution throughput while preserving Integration Test isolation.
 
 ### Tasks
 
-- [ ] Implement configurable worker limits.
-- [ ] Group tests by Maven module.
-- [ ] Separate UT and IT workers.
+- [x] Implement configurable worker limits.
+- [x] Group tests by Maven module.
+- [x] Separate UT and IT workers.
 - [ ] Identify shared IT resources.
-- [ ] Implement resource metadata.
-- [ ] Implement resource locks.
+- [x] Implement resource metadata.
+- [x] Implement resource locks.
 - [ ] Aggregate Surefire reports.
 - [ ] Aggregate Failsafe reports.
-- [ ] Handle worker failures.
+- [x] Handle worker failures.
 - [ ] Preserve reproducible execution plans.
 
 ### Suggested classes
@@ -336,15 +336,15 @@ Validate the effectiveness of selective execution before enforcing it as the onl
 
 ### Tasks
 
-- [ ] Add selected-test metrics.
-- [ ] Add skipped-test metrics.
-- [ ] Add execution-duration metrics.
-- [ ] Add fallback metrics.
-- [ ] Add precision calculation (reported, not gated) and selection ratio.
-- [ ] Add recall evaluation with rerun-based ground truth (flaky failures separated) and the Clopper-Pearson lower bound.
-- [ ] Add full-suite comparison.
+- [x] Add selected-test metrics.
+- [x] Add skipped-test metrics.
+- [x] Add execution-duration metrics.
+- [x] Add fallback metrics.
+- [x] Add precision calculation (reported, not gated) and selection ratio.
+- [x] Add recall evaluation with rerun-based ground truth (flaky failures separated) and the Clopper-Pearson lower bound.
+- [x] Add full-suite comparison.
 - [ ] Build the historical-replay harness (past merged PRs at known SHAs, selective vs. full).
-- [ ] Write the validation protocol (minimum corpus size, sampling rule, window, root-cause taxonomy for false negatives) before measuring.
+- [x] Write the validation protocol (minimum corpus size, sampling rule, window, root-cause taxonomy for false negatives) before measuring.
 - [ ] Budget shadow-mode CI cost, sample rate and timeouts.
 - [ ] Publish JSON reports.
 - [ ] Add GitHub Actions artifacts.
@@ -403,8 +403,8 @@ tools/test-graph/tests/run-local-checks.sh
 
 ### Tasks
 
-- [ ] Add execution-plan generation.
-- [ ] Add the feature flag (default off) and document rollback.
+- [x] Add execution-plan generation.
+- [x] Add the feature flag (default off) and document rollback.
 - [ ] Execute per-module/type Maven runs from the plan.
 - [ ] Validate baseline provenance (source, branch, `built-from`); fall back to full suite if unverifiable.
 - [ ] Compute the diff from `built-from`; fall back when shallow fetch cannot resolve it.

@@ -284,6 +284,12 @@ from the PR diff via `affected.sh`, and runs only those tests (UT via
 `-Dtest=`, IT via `-Dit.test=`), falling back to the full module suites when a
 diff is too large or no index is available.
 
+`TEST_GRAPH_PLAN` (job env, default `'false'`) additionally builds an
+`ExecutionPlan` JSON from the same selection with `PlanCommand` and uploads it
+as the `execution-plan` artifact. The two plan steps are `continue-on-error`
+and shadow-only: the legacy arms still decide which tests run, and setting the
+flag back to `'false'` (or deleting the steps) rolls the feature back.
+
 Because the compact index stores line-level coverage (`cov_data`), `refine`
 can narrow the affected set without `target/per-test` `.exec` files or compiled
 classes. `affected.sh` always routes non-Spring XML config changes through the
