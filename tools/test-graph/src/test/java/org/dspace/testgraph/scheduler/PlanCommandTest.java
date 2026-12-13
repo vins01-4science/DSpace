@@ -43,7 +43,7 @@ class PlanCommandTest {
                         new PlanCommand.Selection(
                                 "dspace-api", "org.dspace.core.ContextTest", "org.dspace.core.ContextIT"),
                         new PlanCommand.Selection(
-                                "dspace-server-webapp", "org.dspace.app.rest.ItemRestTest", "-")),
+                                "dspace-server-webapp", "org.dspace.app.rest.ItemRestTest", "")),
                 "abc123",
                 "def456",
                 INDEX_VERSION,
@@ -56,8 +56,8 @@ class PlanCommandTest {
         assertEquals(1, plan.waves().size());
         assertEquals(
                 List.of(
-                        new TestIdentity("dspace-api", "org.dspace.core.ContextIT"),
                         new TestIdentity("dspace-api", "org.dspace.core.ContextTest"),
+                        new TestIdentity("dspace-api", "org.dspace.core.ContextIT"),
                         new TestIdentity("dspace-server-webapp", "org.dspace.app.rest.ItemRestTest")),
                 plan.waves().get(0).candidates().stream()
                         .map(ExecutionCandidate::identity)
@@ -68,9 +68,9 @@ class PlanCommandTest {
     void duplicateUtAndItSelectionsMergeIntoOneIntegrationCandidate() {
         ExecutionPlan plan = PlanCommand.buildPlan(
                 List.of(
-                        new PlanCommand.Selection("dspace-api", "org.dspace.SameTest", "-"),
-                        new PlanCommand.Selection("dspace-api", "-", "org.dspace.SameTest"),
-                        new PlanCommand.Selection("dspace-api", "org.dspace.SameTest", "-")),
+                        new PlanCommand.Selection("dspace-api", "org.dspace.SameTest", ""),
+                        new PlanCommand.Selection("dspace-api", "", "org.dspace.SameTest"),
+                        new PlanCommand.Selection("dspace-api", "org.dspace.SameTest", "")),
                 "abc123",
                 null,
                 INDEX_VERSION,
@@ -87,8 +87,8 @@ class PlanCommandTest {
     void sameClassNameInTwoModulesStaysTwoCandidates() {
         ExecutionPlan plan = PlanCommand.buildPlan(
                 List.of(
-                        new PlanCommand.Selection("dspace-api", "org.dspace.SharedTest", "-"),
-                        new PlanCommand.Selection("dspace-other", "org.dspace.SharedTest", "-")),
+                        new PlanCommand.Selection("dspace-api", "org.dspace.SharedTest", ""),
+                        new PlanCommand.Selection("dspace-other", "org.dspace.SharedTest", "")),
                 "abc123",
                 null,
                 INDEX_VERSION,
