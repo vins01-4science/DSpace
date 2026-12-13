@@ -17,6 +17,7 @@ import org.dspace.app.rest.utils.Utils;
 @RelNameDSpaceResource(EntityMetadataSecurityConfigurationRest.NAME)
 public class EntityMetadataSecurityConfigurationResource
         extends DSpaceResource<EntityMetadataSecurityConfigurationRest> {
+    // throwaway: validation of the affected-tests IT path (do not merge)
     public EntityMetadataSecurityConfigurationResource(EntityMetadataSecurityConfigurationRest data, Utils utils) {
         super(data, utils);
     }
