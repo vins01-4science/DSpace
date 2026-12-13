@@ -86,7 +86,9 @@ class ResourceLockManagerTest {
         CountDownLatch releaseHolder = new CountDownLatch(1);
 
         Thread holder = start("holder", () -> {
-            try (ResourceLockManager.ResourceLock ignored = manager.acquire(SCHEMA_A)) {
+            // Hold B, the second resource in acquisition order, so a request for
+            // (A, B) takes A first and then fails on B: the partial path.
+            try (ResourceLockManager.ResourceLock ignored = manager.acquire(SCHEMA_B)) {
                 holderHolds.countDown();
                 releaseHolder.await();
             } catch (InterruptedException e) {
@@ -96,22 +98,24 @@ class ResourceLockManagerTest {
 
         assertTrue(holderHolds.await(10, TimeUnit.SECONDS));
         try {
-            assertTrue(manager.tryAcquire(SCHEMA_A).isEmpty());
+            assertTrue(manager.tryAcquire(SCHEMA_B).isEmpty());
 
             Optional<ResourceLockManager.ResourceLock> both = manager.tryAcquire(SCHEMA_A, SCHEMA_B);
             assertTrue(both.isEmpty());
-            assertFalse(manager.isHeld(SCHEMA_B), "a failed tryAcquire must release the locks it already took");
+            assertFalse(manager.isHeld(SCHEMA_A),
+                    "a failed tryAcquire must release the locks it already took");
+            assertTrue(manager.isHeld(SCHEMA_B), "the holder keeps B");
 
-            try (ResourceLockManager.ResourceLock free = manager.tryAcquire(SCHEMA_B).orElseThrow()) {
-                assertTrue(manager.isHeld(SCHEMA_B));
+            try (ResourceLockManager.ResourceLock free = manager.tryAcquire(SCHEMA_A).orElseThrow()) {
+                assertTrue(manager.isHeld(SCHEMA_A));
             }
         } finally {
             releaseHolder.countDown();
             holder.join(10_000);
         }
 
-        try (ResourceLockManager.ResourceLock free = manager.tryAcquire(SCHEMA_A).orElseThrow()) {
-            assertTrue(manager.isHeld(SCHEMA_A));
+        try (ResourceLockManager.ResourceLock free = manager.tryAcquire(SCHEMA_B).orElseThrow()) {
+            assertTrue(manager.isHeld(SCHEMA_B));
         }
     }
 
@@ -203,6 +207,100 @@ class ResourceLockManagerTest {
             assertTrue(manager.isHeld(SCHEMA_B), "the blocker still owns B");
         }
         assertFalse(manager.isHeld(SCHEMA_B));
+    }
+
+    @Test
+    void holdAndWaitInversionFailsFastAndReleasesPartialAcquisitions() throws Exception {
+        ResourceLockManager manager = new ResourceLockManager();
+        CountDownLatch portHeld = new CountDownLatch(1);
+        CountDownLatch startInvertedAcquire = new CountDownLatch(1);
+        AtomicReference<Throwable> outcome = new AtomicReference<>();
+        ExecutorService second = Executors.newSingleThreadExecutor();
+        Thread first = null;
+
+        try {
+            Future<?> inverted = second.submit(() -> {
+                try (ResourceLockManager.ResourceLock ignored = manager.acquire(PORT)) {
+                    portHeld.countDown();
+                    startInvertedAcquire.await();
+                    try (ResourceLockManager.ResourceLock ignoredBoth =
+                                 manager.acquire(SCHEMA_A, SCHEMA_B)) {
+                        outcome.set(new AssertionError("the inverted acquisition must not block or succeed"));
+                    } catch (IllegalStateException e) {
+                        outcome.set(e);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+
+            assertTrue(portHeld.await(10, TimeUnit.SECONDS));
+            first = start("first", () -> {
+                try (ResourceLockManager.ResourceLock ignored = manager.acquire(SCHEMA_B)) {
+                    try (ResourceLockManager.ResourceLock ignoredPort = manager.acquire(PORT)) {
+                        // held until the inverted acquire below resolves
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            awaitCondition(() -> manager.queuedThreads(PORT) == 1,
+                    "the first thread must hold B and wait for PORT");
+            startInvertedAcquire.countDown();
+
+            inverted.get(10, TimeUnit.SECONDS);
+            assertTrue(outcome.get() instanceof IllegalStateException,
+                    "an inversion across acquire calls must fail fast, got " + outcome.get());
+            assertTrue(outcome.get().getMessage().contains("inversion"),
+                    "the failure must explain the inversion: " + outcome.get().getMessage());
+            assertFalse(manager.isHeld(SCHEMA_A),
+                    "A acquired before the inversion must be released");
+        } finally {
+            second.shutdownNow();
+            if (first != null) {
+                first.interrupt();
+                first.join(10_000);
+            }
+        }
+
+        assertFalse(manager.isHeld(SCHEMA_A));
+        assertFalse(manager.isHeld(SCHEMA_B));
+        assertFalse(manager.isHeld(PORT));
+    }
+
+    @Test
+    void closeFromForeignThreadFailsWithoutLosingTheLock() throws Exception {
+        ResourceLockManager manager = new ResourceLockManager();
+        ResourceLockManager.ResourceLock lock = manager.acquire(SCHEMA_A);
+        ExecutorService foreign = Executors.newSingleThreadExecutor();
+
+        try {
+            Future<?> close = foreign.submit(lock::close);
+            java.util.concurrent.ExecutionException thrown =
+                    assertThrows(java.util.concurrent.ExecutionException.class,
+                            () -> close.get(10, TimeUnit.SECONDS));
+            assertTrue(thrown.getCause() instanceof IllegalMonitorStateException,
+                    "closing from a foreign thread must be rejected, got " + thrown.getCause());
+            assertFalse(lock.isReleased(), "a rejected close must not mark the handle released");
+            assertTrue(manager.isHeld(SCHEMA_A), "a rejected close must not release the lock");
+        } finally {
+            foreign.shutdownNow();
+        }
+
+        lock.close();
+        assertTrue(lock.isReleased());
+        assertFalse(manager.isHeld(SCHEMA_A));
+    }
+
+    @Test
+    void deadlineSaturatesInsteadOfOverflowing() {
+        assertEquals(100L, ResourceLockManager.deadlineAfter(-100L, Duration.ofNanos(200L)));
+        assertEquals(Long.MAX_VALUE,
+                ResourceLockManager.deadlineAfter(Long.MAX_VALUE - 10, Duration.ofNanos(100)));
+        assertEquals(-100L + Long.MAX_VALUE,
+                ResourceLockManager.deadlineAfter(-100L, Duration.ofNanos(Long.MAX_VALUE)));
+        assertEquals(Long.MAX_VALUE,
+                ResourceLockManager.deadlineAfter(0L, Duration.ofSeconds(Long.MAX_VALUE)));
     }
 
     @Test

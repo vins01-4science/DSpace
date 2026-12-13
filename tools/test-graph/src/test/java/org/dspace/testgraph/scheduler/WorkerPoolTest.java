@@ -1,6 +1,7 @@
 package org.dspace.testgraph.scheduler;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -16,7 +17,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -169,7 +172,7 @@ class WorkerPoolTest {
     }
 
     @Test
-    void duplicateTestIsExecutedOnce() {
+    void duplicateTestIsExecutedOnceAndBothCallersSeeTheResult() {
         AtomicInteger invocations = new AtomicInteger();
         WorkerPool.GroupWorker worker = group -> {
             invocations.incrementAndGet();
@@ -182,9 +185,40 @@ class WorkerPoolTest {
             List<TestExecutionResult> second = pool.submit(group, worker).join();
 
             assertEquals(1, invocations.get());
-            assertEquals(1, first.size());
-            assertTrue(second.isEmpty());
+            assertEquals(first, second, "a duplicate submission must see the existing result");
             assertEquals(1, pool.results().size());
+        }
+    }
+
+    @Test
+    void duplicateSubmissionWaitsForTheInFlightGroup() throws Exception {
+        AtomicInteger invocations = new AtomicInteger();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+
+        try (WorkerPool pool = new WorkerPool(TWO_UNIT_WORKERS)) {
+            ModuleExecutionGroup group = group("m1", TestType.UNIT, "ATest");
+            CompletableFuture<List<TestExecutionResult>> first = pool.submit(group, g -> {
+                invocations.incrementAndGet();
+                started.countDown();
+                release.await();
+                return done(g);
+            });
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+
+            CompletableFuture<List<TestExecutionResult>> duplicate = pool.submit(group, g -> {
+                invocations.incrementAndGet();
+                return done(g);
+            });
+            assertFalse(duplicate.isDone(),
+                    "a duplicate submission must wait for the in-flight group, not return empty");
+
+            release.countDown();
+            assertEquals(ExecutionState.DONE, first.get(10, TimeUnit.SECONDS).get(0).state());
+            List<TestExecutionResult> duplicateResults = duplicate.get(10, TimeUnit.SECONDS);
+            assertEquals(1, duplicateResults.size());
+            assertEquals(ExecutionState.DONE, duplicateResults.get(0).state());
+            assertEquals(1, invocations.get());
         }
     }
 
@@ -208,8 +242,8 @@ class WorkerPoolTest {
             Future<List<TestExecutionResult>> second = submitters.submit(submit);
             start.countDown();
 
-            first.get(10, TimeUnit.SECONDS);
-            second.get(10, TimeUnit.SECONDS);
+            assertEquals(1, first.get(10, TimeUnit.SECONDS).size());
+            assertEquals(1, second.get(10, TimeUnit.SECONDS).size());
 
             assertEquals(1, invocations.get());
             assertEquals(1, pool.results().size());
@@ -305,6 +339,143 @@ class WorkerPoolTest {
         assertThrows(
                 IllegalStateException.class,
                 () -> pool.submit(group("m1", TestType.UNIT, "ATest"), WorkerPoolTest::done));
+    }
+
+    @Test
+    void closeWhileGroupRunsCompletesTheQueuedFuture() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        WorkerPool pool = new WorkerPool(new WorkerPool.Config(1, 1, 0), Duration.ofMillis(200));
+
+        try {
+            CompletableFuture<List<TestExecutionResult>> first = pool.submit(
+                    group("m1", TestType.UNIT, "ATest"),
+                    g -> {
+                        running.countDown();
+                        release.await();
+                        return done(g);
+                    });
+            assertTrue(running.await(10, TimeUnit.SECONDS));
+            CompletableFuture<List<TestExecutionResult>> queued =
+                    pool.submit(group("m2", TestType.UNIT, "BTest"), WorkerPoolTest::done);
+
+            pool.close();
+
+            List<TestExecutionResult> queuedResults = queued.get(10, TimeUnit.SECONDS);
+            assertEquals(1, queuedResults.size());
+            assertEquals(ExecutionState.FAILED, queuedResults.get(0).state());
+            assertTrue(queuedResults.get(0).failureMessage().contains("closed"),
+                    "an abandoned group must say why: " + queuedResults.get(0).failureMessage());
+
+            List<TestExecutionResult> firstResults = first.get(10, TimeUnit.SECONDS);
+            assertEquals(ExecutionState.FAILED, firstResults.get(0).state());
+            assertEquals(2, pool.results().size());
+        } finally {
+            release.countDown();
+            pool.close();
+        }
+    }
+
+    @Test
+    void closeFromWorkerThreadDoesNotDeadlockAndQueuedGroupsStillRun() throws Exception {
+        AtomicReference<WorkerPool> self = new AtomicReference<>();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch closeNow = new CountDownLatch(1);
+        WorkerPool pool = new WorkerPool(new WorkerPool.Config(1, 1, 0), Duration.ofSeconds(5));
+        self.set(pool);
+
+        try {
+            CompletableFuture<List<TestExecutionResult>> first = pool.submit(
+                    group("m1", TestType.UNIT, "ATest"),
+                    g -> {
+                        started.countDown();
+                        closeNow.await();
+                        self.get().close();
+                        return done(g);
+                    });
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            CompletableFuture<List<TestExecutionResult>> second =
+                    pool.submit(group("m2", TestType.UNIT, "BTest"), WorkerPoolTest::done);
+            closeNow.countDown();
+
+            assertEquals(ExecutionState.DONE, first.get(10, TimeUnit.SECONDS).get(0).state());
+            assertEquals(ExecutionState.DONE, second.get(10, TimeUnit.SECONDS).get(0).state());
+            assertTrue(pool.isClosed());
+        } finally {
+            closeNow.countDown();
+            pool.close();
+        }
+    }
+
+    @Test
+    void concurrentCloseBothWaitForTheRunningGroup() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        WorkerPool pool = new WorkerPool(new WorkerPool.Config(1, 1, 0), Duration.ofSeconds(20));
+        ExecutorService closers = Executors.newFixedThreadPool(2);
+
+        try {
+            CompletableFuture<List<TestExecutionResult>> running = pool.submit(
+                    group("m1", TestType.UNIT, "ATest"),
+                    g -> {
+                        started.countDown();
+                        release.await();
+                        return done(g);
+                    });
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+
+            Future<?> first = closers.submit(pool::close);
+            Future<?> second = closers.submit(pool::close);
+            assertThrows(TimeoutException.class, () -> first.get(500, TimeUnit.MILLISECONDS));
+            assertThrows(TimeoutException.class, () -> second.get(500, TimeUnit.MILLISECONDS),
+                    "a concurrent close must wait for termination instead of returning early");
+
+            release.countDown();
+            first.get(10, TimeUnit.SECONDS);
+            second.get(10, TimeUnit.SECONDS);
+            assertEquals(ExecutionState.DONE, running.get(10, TimeUnit.SECONDS).get(0).state());
+        } finally {
+            release.countDown();
+            pool.close();
+            closers.shutdownNow();
+        }
+    }
+
+    @Test
+    void interruptedWorkerIsRecordedAsFailure() {
+        try (WorkerPool pool = new WorkerPool(TWO_UNIT_WORKERS)) {
+            List<TestExecutionResult> failed = pool.submit(
+                            group("m1", TestType.UNIT, "ATest"),
+                            g -> {
+                                throw new InterruptedException("stopped");
+                            })
+                    .join();
+
+            assertEquals(1, failed.size());
+            assertEquals(ExecutionState.FAILED, failed.get(0).state());
+            assertTrue(failed.get(0).failureMessage().contains("InterruptedException"));
+        }
+    }
+
+    @Test
+    void failedResultMergeIsDeterministic() {
+        try (WorkerPool pool = new WorkerPool(TWO_UNIT_WORKERS)) {
+            List<TestExecutionResult> results = pool.submit(
+                            group("m1", TestType.UNIT, "ATest", "BTest"),
+                            g -> List.of(
+                                    TestExecutionResult.failed(
+                                            new TestIdentity("m1", "ATest"), 1, 1L, "zzz"),
+                                    TestExecutionResult.failed(
+                                            new TestIdentity("m1", "ATest"), 1, 1L, "aaa"),
+                                    TestExecutionResult.failed(
+                                            new TestIdentity("m1", "BTest"), 1, 1L, "aaa"),
+                                    TestExecutionResult.failed(
+                                            new TestIdentity("m1", "BTest"), 1, 1L, "zzz")))
+                    .join();
+
+            assertEquals("aaa", results.get(0).failureMessage());
+            assertEquals("aaa", results.get(1).failureMessage());
+        }
     }
 
     @Test

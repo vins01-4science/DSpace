@@ -4,10 +4,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Tests for {@link ResourceDescriptor}: canonical identity and deterministic
@@ -40,6 +44,30 @@ class ResourceDescriptorTest {
         assertEquals(
                 Path.of("a", "..", "b").toAbsolutePath().normalize().toString(),
                 new ResourceDescriptor(ResourceDescriptor.Kind.FILESYSTEM_PATH, "a/../b").name());
+    }
+
+    @Test
+    void symlinkedPathResolvesToTheSameIdentity(@TempDir Path tempDir) throws IOException {
+        Path target = Files.createDirectories(tempDir.resolve("data"));
+        Path link = tempDir.resolve("link");
+        try {
+            Files.createSymbolicLink(link, target);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.assumeTrue(false, "symbolic links are not supported here: " + e);
+        }
+
+        assertEquals(
+                ResourceDescriptor.filesystemPath(target),
+                ResourceDescriptor.filesystemPath(link),
+                "a symlink and its target must be the same lock identity");
+    }
+
+    @Test
+    void missingPathFallsBackToAbsoluteNormalization(@TempDir Path tempDir) {
+        Path missing = tempDir.resolve("missing").resolve("..").resolve("missing");
+        assertEquals(
+                missing.toAbsolutePath().normalize().toString(),
+                ResourceDescriptor.filesystemPath(missing).name());
     }
 
     @Test

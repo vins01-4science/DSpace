@@ -1,5 +1,6 @@
 package org.dspace.testgraph.scheduler;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Objects;
 
@@ -11,10 +12,13 @@ import java.util.Objects;
  * stable key used by {@link ResourceLockManager}, so two descriptors naming the
  * same resource always collide on the same lock. Names are canonicalized in the
  * constructor: surrounding whitespace is removed, a port becomes its decimal
- * form and a filesystem path becomes the normalized absolute path. Factories
- * should therefore be preferred over the canonical constructor, and a path
- * descriptor is only stable on the machine that created it (the absolute form
- * depends on the working directory).</p>
+ * form and a filesystem path is resolved to its real path when it exists
+ * ({@link Path#toRealPath()}, so a symlink and its target share one identity),
+ * falling back to the normalized absolute path otherwise. Factories should
+ * therefore be preferred over the canonical constructor, and a path descriptor
+ * is only stable on the machine that created it (the absolute form depends on
+ * the working directory, and the identity of a path depends on the filesystem
+ * state at construction time).</p>
  *
  * <p>{@link #compareTo(ResourceDescriptor)} orders by kind, then name. The
  * ordering is total and consistent with {@code equals}, which is what makes a
@@ -63,10 +67,19 @@ public record ResourceDescriptor(Kind kind, String name)
                 }
                 name = Integer.toString(port);
             }
-            case FILESYSTEM_PATH -> name = Path.of(name).toAbsolutePath().normalize().toString();
+            case FILESYSTEM_PATH -> name = canonicalFilesystemPath(name);
             case DATABASE_SCHEMA, EXTERNAL_SERVICE -> {
                 // The trimmed, non-blank name is already canonical.
             }
+        }
+    }
+
+    private static String canonicalFilesystemPath(String name) {
+        Path path = Path.of(name);
+        try {
+            return path.toRealPath().toString();
+        } catch (IOException e) {
+            return path.toAbsolutePath().normalize().toString();
         }
     }
 
