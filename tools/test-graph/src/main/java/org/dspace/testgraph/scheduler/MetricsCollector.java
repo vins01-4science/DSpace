@@ -14,24 +14,26 @@ import java.util.Set;
  *
  * <p><strong>Counts.</strong> {@code selectedTests} is the number of distinct
  * {@link TestIdentity}s in the plan (a test listed in two waves counts once).
- * {@code executedTests} is the number of result rows, all of which are
- * terminal by construction of {@link TestExecutionResult}; {@code skippedTests}
- * is the subset in {@link ExecutionState#SKIPPED}. Callers that retry a test
- * must pass only the final result per identity, otherwise the retry counts as
- * a second execution.</p>
+ * Every result must belong to the plan and at most one result per identity is
+ * accepted: callers that retry a test pass only the final result.
+ * {@code executedTests} counts the distinct results that actually ran, i.e.
+ * excluding {@link ExecutionState#SKIPPED}; {@code skippedTests} counts the
+ * skipped ones.</p>
  *
  * <p><strong>Durations</strong> are milliseconds. A result with
  * {@code durationMs == 0} is treated as unmeasured and priced with the
  * optional historical duration for its identity; a measured duration always
- * wins over history. {@code firstFeedbackDuration} is the effective duration
- * of the first result in the supplied list, which callers provide in
- * completion order (results carry no timestamps).</p>
+ * wins over history. A skipped row did not run, so it contributes no duration
+ * and is never priced with history. {@code firstFeedbackDuration} is the
+ * effective duration of the first result in the supplied list, which callers
+ * provide in completion order (results carry no timestamps).</p>
  *
- * <p><strong>Coverage.</strong> {@code mappingCoverage} and
- * {@code selectionPercentage} are {@code selected / total} and
- * {@code 100 * selected / total}. Without an explicit universe the total is
- * the plan selection itself, so coverage is 1 (nothing is known to be
- * missing); callers that know the full-suite size pass it explicitly.</p>
+ * <p><strong>Coverage.</strong> The full test universe is always explicit:
+ * {@code mappingCoverage} is {@code selected / total} and
+ * {@code selectionPercentage} is {@code 100 * selected / total}. A universe is
+ * never inferred from the plan itself, because that would make the gated
+ * efficiency metric vacuously 1 (100%). An empty universe reports 0 for both
+ * (the ratio is undefined).</p>
  *
  * <p><strong>Ground truth</strong> (optional) drives
  * {@code precision = TP / (TP + FP)},
@@ -85,33 +87,17 @@ public final class MetricsCollector {
     }
 
     /**
-     * Collects a report without historical durations, ground truth or an
-     * explicit test universe.
-     */
-    public MetricsReport collect(ExecutionPlan plan, List<TestExecutionResult> results) {
-        return collect(plan, results, Map.of(), null);
-    }
-
-    /**
-     * Collects a report with historical durations for unmeasured results.
+     * Collects a report against an explicit universe of known tests, without
+     * historical durations or ground truth.
+     *
+     * @param plan              the execution plan
+     * @param results           terminal results of the selective run
+     * @param totalTestUniverse size of the full test universe, {@code >= selectedTests}
+     * @return the aggregated metrics report
      */
     public MetricsReport collect(
-            ExecutionPlan plan,
-            List<TestExecutionResult> results,
-            Map<TestIdentity, Long> historicalDurations) {
-        return collect(plan, results, historicalDurations, null);
-    }
-
-    /**
-     * Collects a report with historical durations and optional ground truth.
-     */
-    public MetricsReport collect(
-            ExecutionPlan plan,
-            List<TestExecutionResult> results,
-            Map<TestIdentity, Long> historicalDurations,
-            GroundTruth groundTruth) {
-        int selectedTests = selectedIdentities(plan).size();
-        return collect(plan, results, historicalDurations, groundTruth, selectedTests);
+            ExecutionPlan plan, List<TestExecutionResult> results, int totalTestUniverse) {
+        return collect(plan, results, Map.of(), null, totalTestUniverse);
     }
 
     /**
@@ -123,7 +109,8 @@ public final class MetricsCollector {
      * @param groundTruth          optional confusion counts, may be null
      * @param totalTestUniverse    size of the full test universe, {@code >= selectedTests}
      * @return the aggregated metrics report
-     * @throws IllegalArgumentException when an argument is null or invalid
+     * @throws IllegalArgumentException when an argument is null or invalid, a
+     *                                  result is outside the plan or repeated
      */
     public MetricsReport collect(
             ExecutionPlan plan,
@@ -152,17 +139,30 @@ public final class MetricsCollector {
             }
         }
 
-        int executedTests = results.size();
+        Set<TestIdentity> seen = new LinkedHashSet<>();
+        int executedTests = 0;
         int skippedTests = 0;
         long executionDuration = 0;
         long firstFeedbackDuration = 0;
         for (int i = 0; i < results.size(); i++) {
             TestExecutionResult result = results.get(i);
+            if (!selected.contains(result.identity())) {
+                throw new IllegalArgumentException(
+                        "result identity is not part of the plan: " + result.identity());
+            }
+            if (!seen.add(result.identity())) {
+                throw new IllegalArgumentException(
+                        "duplicate result for identity " + result.identity()
+                                + "; pass only the final result per test");
+            }
+            long effectiveDuration = 0;
             if (result.state() == ExecutionState.SKIPPED) {
                 skippedTests++;
+            } else {
+                executedTests++;
+                effectiveDuration = effectiveDuration(result, historicalDurations);
+                executionDuration += effectiveDuration;
             }
-            long effectiveDuration = effectiveDuration(result, historicalDurations);
-            executionDuration += effectiveDuration;
             if (i == 0) {
                 firstFeedbackDuration = effectiveDuration;
             }
@@ -189,7 +189,8 @@ public final class MetricsCollector {
                 .recall(groundTruth == null ? 0.0 : groundTruth.recall())
                 .selectionPercentage(100.0 * mappingCoverage)
                 .averageTestDuration(averageTestDuration)
-                .regressionEscapeRate(groundTruth == null ? 0.0 : groundTruth.regressionEscapeRate())
+                .regressionEscapeRate(
+                        groundTruth == null ? 0.0 : groundTruth.regressionEscapeRate())
                 .build();
     }
 

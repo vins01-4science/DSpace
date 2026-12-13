@@ -3,8 +3,10 @@ package org.dspace.testgraph.scheduler;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Pure comparison between a selective run and the full-suite reference run.
@@ -33,7 +35,17 @@ import java.util.Map;
  * <p>Classification precedence is rerun-pass, then recorded cause, then
  * unexplained: a flaky pass is evidence that overrides a hand-recorded cause,
  * while a failed rerun leaves the recorded cause (or the unexplained default)
- * in place.</p>
+ * in place. A recorded {@link FalseNegativeCategory#FLAKY} is accepted only
+ * together with a passing rerun: without that evidence the failure stays
+ * unexplained, because a hand-written "flaky" must not excuse a real miss.</p>
+ *
+ * <p><strong>Retry policy.</strong> Rows of the selective run are combined with
+ * the canonical {@link ExecutionState#merge(ExecutionState)} precedence, with
+ * one explicit exception: a {@link ExecutionState#DONE} row supersedes earlier
+ * rows, because a passing retry is the final outcome of that test. Without a
+ * passing retry the canonical order applies ({@code FAILED > SKIPPED > DONE}),
+ * so a later skip never masks an earlier failure. Rerun rows are evidence only:
+ * one pass marks the failure flaky, and a failed rerun proves nothing.</p>
  *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
@@ -184,19 +196,14 @@ public final class ShadowComparison {
             }
         });
 
-        Map<TestIdentity, ExecutionState> selectiveStates = mergeStates(selectiveResults, true);
-        Map<TestIdentity, ExecutionState> rerunStates = mergeStates(rerunResults, false);
-        Map<TestIdentity, TestExecutionResult> fullFailures = new LinkedHashMap<>();
-        for (TestExecutionResult result : fullResults) {
-            if (result.state() == ExecutionState.FAILED) {
-                fullFailures.putIfAbsent(result.identity(), result);
-            }
-        }
+        Map<TestIdentity, ExecutionState> selectiveStates = mergeSelectiveStates(selectiveResults);
+        Set<TestIdentity> rerunPasses = rerunPasses(rerunResults);
+        Set<TestIdentity> fullFailures = failingIdentities(fullResults);
 
         List<FalseNegative> falseNegatives = new ArrayList<>();
         int confirmedFailures = 0;
         int unreproducedFailures = 0;
-        for (TestIdentity identity : fullFailures.keySet()) {
+        for (TestIdentity identity : fullFailures) {
             ExecutionState selectiveState = selectiveStates.get(identity);
             if (selectiveState == ExecutionState.FAILED) {
                 confirmedFailures++;
@@ -204,14 +211,15 @@ public final class ShadowComparison {
                 unreproducedFailures++;
             } else {
                 falseNegatives.add(classify(
-                        identity, rerunStates.get(identity), recordedCauses.get(identity)));
+                        identity, rerunPasses.contains(identity), recordedCauses.get(identity)));
             }
         }
         falseNegatives.sort(Comparator.comparing(FalseNegative::identity));
 
         int selectiveOnlyFailures = 0;
         for (Map.Entry<TestIdentity, ExecutionState> entry : selectiveStates.entrySet()) {
-            if (entry.getValue() == ExecutionState.FAILED && !fullFailures.containsKey(entry.getKey())) {
+            if (entry.getValue() == ExecutionState.FAILED
+                    && !fullFailures.contains(entry.getKey())) {
                 selectiveOnlyFailures++;
             }
         }
@@ -226,61 +234,73 @@ public final class ShadowComparison {
 
     private static FalseNegative classify(
             TestIdentity identity,
-            ExecutionState rerunState,
+            boolean rerunPassed,
             FalseNegativeCategory recordedCause) {
-        if (rerunState == ExecutionState.DONE) {
+        if (rerunPassed) {
             return new FalseNegative(identity, FalseNegativeCategory.FLAKY, "passed on rerun");
         }
-        if (recordedCause != null) {
+        if (recordedCause != null && recordedCause != FalseNegativeCategory.FLAKY) {
             return new FalseNegative(identity, recordedCause, "recorded root cause");
         }
-        String detail = rerunState == ExecutionState.FAILED
-                ? "rerun failed and no root cause recorded"
+        String detail = recordedCause == FalseNegativeCategory.FLAKY
+                ? "recorded FLAKY without a passing rerun"
                 : "no root cause recorded";
         return new FalseNegative(identity, FalseNegativeCategory.UNEXPLAINED, detail);
     }
 
     /**
-     * Merges rows per identity. With {@code failureDominates} a FAILED row wins
-     * over a DONE row, which wins over SKIPPED; this keeps a failure visible
-     * when the same identity was skipped and then retried. For rerun rows the
-     * opposite holds: any DONE row marks the test flaky, so a pass wins over a
-     * failure.
+     * Selective-run retry policy: rows are combined with the canonical
+     * {@link ExecutionState#merge(ExecutionState)} precedence, except that a
+     * {@link ExecutionState#DONE} row supersedes any earlier row. A passing
+     * retry is the final outcome and must not stay a confirmed failure; a
+     * failed or skipped row keeps the canonical precedence.
      */
-    private static Map<TestIdentity, ExecutionState> mergeStates(
-            List<TestExecutionResult> results, boolean failureDominates) {
+    private static Map<TestIdentity, ExecutionState> mergeSelectiveStates(
+            List<TestExecutionResult> results) {
         Map<TestIdentity, ExecutionState> states = new LinkedHashMap<>();
         for (TestExecutionResult result : results) {
             ExecutionState previous = states.get(result.identity());
-            if (previous == null) {
-                states.put(result.identity(), result.state());
-            } else if (failureDominates) {
-                states.put(result.identity(), higherPriority(previous, result.state()));
+            ExecutionState next = result.state();
+            if (previous == null || next == ExecutionState.DONE) {
+                states.put(result.identity(), next);
             } else {
-                states.put(result.identity(), lowerPriority(previous, result.state()));
+                states.put(result.identity(), previous.merge(next));
             }
         }
         return states;
     }
 
-    private static ExecutionState higherPriority(ExecutionState left, ExecutionState right) {
-        if (left == ExecutionState.FAILED || right == ExecutionState.FAILED) {
-            return ExecutionState.FAILED;
+    /**
+     * Full-suite ground truth: canonical precedence per identity, so a failure
+     * is never masked by a later pass or skip.
+     */
+    private static Set<TestIdentity> failingIdentities(List<TestExecutionResult> results) {
+        Map<TestIdentity, ExecutionState> states = new LinkedHashMap<>();
+        for (TestExecutionResult result : results) {
+            states.merge(result.identity(), result.state(), ExecutionState::merge);
         }
-        if (left == ExecutionState.DONE || right == ExecutionState.DONE) {
-            return ExecutionState.DONE;
-        }
-        return ExecutionState.SKIPPED;
+        Set<TestIdentity> failures = new LinkedHashSet<>();
+        states.forEach((identity, state) -> {
+            if (state == ExecutionState.FAILED) {
+                failures.add(identity);
+            }
+        });
+        return failures;
     }
 
-    private static ExecutionState lowerPriority(ExecutionState left, ExecutionState right) {
-        if (left == ExecutionState.DONE || right == ExecutionState.DONE) {
-            return ExecutionState.DONE;
+    /**
+     * Rerun evidence: only a {@link ExecutionState#DONE} rerun proves
+     * flakiness, and one pass is enough (the protocol reruns up to twice and
+     * classifies on the first pass). A failed rerun proves nothing.
+     */
+    private static Set<TestIdentity> rerunPasses(List<TestExecutionResult> rerunResults) {
+        Set<TestIdentity> passes = new LinkedHashSet<>();
+        for (TestExecutionResult result : rerunResults) {
+            if (result.state() == ExecutionState.DONE) {
+                passes.add(result.identity());
+            }
         }
-        if (left == ExecutionState.FAILED || right == ExecutionState.FAILED) {
-            return ExecutionState.FAILED;
-        }
-        return ExecutionState.SKIPPED;
+        return passes;
     }
 
     private static void requireResults(List<TestExecutionResult> results, String name) {

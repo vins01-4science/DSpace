@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 
@@ -22,10 +23,13 @@ import java.util.Set;
  * notes. The protocol itself lives in
  * {@code tools/test-graph/docs/VALIDATION-PROTOCOL.md}.</p>
  *
- * <p>Validation guarantees a usable corpus description: the window is present
- * and ordered, commits are unique, timestamps are ISO-8601 instants and the
- * minimum size is positive. Duplicate commits are rejected because replaying
- * the same commit twice would silently double-weight it in recall.</p>
+ * <p>Validation guarantees a usable corpus description: the schema version is
+ * the supported one, the window is present and ordered, every entry's merge
+ * instant lies inside the window, timestamps are ISO-8601 instants, commits are
+ * canonicalized (trimmed, lower case) and unique, and the minimum size respects
+ * the protocol floor of {@value #MINIMUM_CORPUS_SIZE}. Duplicate commits are
+ * rejected because replaying the same commit twice would silently double-weight
+ * it in recall.</p>
  *
  * <p>File IO exists only in {@link #load(Path)} and {@link #save(Path)}; the
  * JSON helpers are pure.</p>
@@ -40,19 +44,32 @@ public record CorpusManifest(
         int minimumCorpusSize,
         String notes) {
 
-    /** Current manifest schema version. */
+    /** Current manifest schema version; no other version is accepted. */
     public static final String SCHEMA_VERSION = "1.0";
+
+    /**
+     * Minimum corpus size fixed by the pre-registered M5 protocol: a lower
+     * floor cannot support the recall claim, so smaller manifests are
+     * rejected rather than silently accepted.
+     */
+    public static final int MINIMUM_CORPUS_SIZE = 300;
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
 
     public CorpusManifest {
-        if (schemaVersion == null || schemaVersion.isBlank()) {
-            throw new IllegalArgumentException("schemaVersion must not be blank");
+        if (!SCHEMA_VERSION.equals(schemaVersion)) {
+            throw new IllegalArgumentException(
+                    "schemaVersion must be '" + SCHEMA_VERSION + "', got " + schemaVersion);
         }
         if (entries == null) {
             throw new IllegalArgumentException("entries must not be null");
         }
+        if (window == null) {
+            throw new IllegalArgumentException("window must not be null");
+        }
+        Instant windowStart = Instant.parse(window.from());
+        Instant windowEnd = Instant.parse(window.to());
         Set<String> commits = new HashSet<>();
         for (CorpusEntry entry : entries) {
             if (entry == null) {
@@ -61,16 +78,20 @@ public record CorpusManifest(
             if (!commits.add(entry.commit())) {
                 throw new IllegalArgumentException("duplicate commit in corpus: " + entry.commit());
             }
+            Instant mergedAt = Instant.parse(entry.mergedAt());
+            if (mergedAt.isBefore(windowStart) || mergedAt.isAfter(windowEnd)) {
+                throw new IllegalArgumentException(
+                        "entry " + entry.commit() + " mergedAt " + entry.mergedAt()
+                                + " is outside the corpus window");
+            }
         }
         entries = List.copyOf(entries);
         if (samplingRule == null || samplingRule.isBlank()) {
             throw new IllegalArgumentException("samplingRule must not be blank");
         }
-        if (window == null) {
-            throw new IllegalArgumentException("window must not be null");
-        }
-        if (minimumCorpusSize < 1) {
-            throw new IllegalArgumentException("minimumCorpusSize must be >= 1");
+        if (minimumCorpusSize < MINIMUM_CORPUS_SIZE) {
+            throw new IllegalArgumentException(
+                    "minimumCorpusSize must be >= " + MINIMUM_CORPUS_SIZE);
         }
         if (notes == null) {
             throw new IllegalArgumentException("notes must not be null");
@@ -79,6 +100,10 @@ public record CorpusManifest(
 
     /**
      * One replayed commit.
+     *
+     * <p>{@code commit} is canonicalized to its trimmed lower-case form, so
+     * {@code " ABC "} and {@code "abc"} are the same commit. {@code mergedAt}
+     * is canonicalized to {@link Instant#toString()}.</p>
      *
      * @param commit   git commit SHA, non-blank
      * @param pr       pull-request number, null when the commit has no PR
@@ -90,10 +115,11 @@ public record CorpusManifest(
             if (commit == null || commit.isBlank()) {
                 throw new IllegalArgumentException("commit must not be blank");
             }
+            commit = commit.trim().toLowerCase(Locale.ROOT);
             if (pr != null && pr < 1) {
                 throw new IllegalArgumentException("pr must be >= 1 when present");
             }
-            requireInstant(mergedAt, "mergedAt");
+            mergedAt = requireInstant(mergedAt, "mergedAt").toString();
         }
     }
 
@@ -111,6 +137,8 @@ public record CorpusManifest(
             if (start.isAfter(end)) {
                 throw new IllegalArgumentException("window.from must not be after window.to");
             }
+            from = start.toString();
+            to = end.toString();
         }
     }
 

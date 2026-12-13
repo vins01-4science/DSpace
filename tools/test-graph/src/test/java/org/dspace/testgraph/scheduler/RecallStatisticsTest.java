@@ -134,27 +134,29 @@ class RecallStatisticsTest {
 
     @Test
     void ruleOfThreeAtThreeHundredTrialsIsNinetyNinePercent() {
-        assertEquals(0.99, RecallStatistics.ruleOfThreeLowerBound(300), TOLERANCE);
-        assertEquals(0.9, RecallStatistics.ruleOfThreeLowerBound(30), TOLERANCE);
-        assertEquals(0.995, RecallStatistics.ruleOfThreeLowerBound(600), TOLERANCE);
+        assertEquals(0.99, RecallStatistics.ruleOfThreeApproximation(300), TOLERANCE);
+        assertEquals(0.9, RecallStatistics.ruleOfThreeApproximation(30), TOLERANCE);
+        assertEquals(0.995, RecallStatistics.ruleOfThreeApproximation(600), TOLERANCE);
     }
 
     @Test
     void ruleOfThreeClampsToZero() {
-        assertEquals(0.0, RecallStatistics.ruleOfThreeLowerBound(0), TOLERANCE);
-        assertEquals(0.0, RecallStatistics.ruleOfThreeLowerBound(1), TOLERANCE);
-        assertEquals(0.0, RecallStatistics.ruleOfThreeLowerBound(3), TOLERANCE);
+        assertEquals(0.0, RecallStatistics.ruleOfThreeApproximation(0), TOLERANCE);
+        assertEquals(0.0, RecallStatistics.ruleOfThreeApproximation(1), TOLERANCE);
+        assertEquals(0.0, RecallStatistics.ruleOfThreeApproximation(3), TOLERANCE);
     }
 
     @Test
-    void ruleOfThreeApproximatesExactBoundForZeroFailures() {
-        // Rule of three is a planning approximation, not a bound: for 300/300
-        // the exact value is beta.ppf(0.025, 300, 1) = 0.9878..., slightly
-        // below the 0.99 approximation. The exact 99% bound needs 368 events.
+    void ruleOfThreeIsOptimisticNotConservative() {
+        // The rule of three is a planning approximation, never a valid lower
+        // bound: at 300/300 it returns 0.99 while the exact CP bound is 0.98778.
         double exact = RecallStatistics.clopperPearsonLowerBound(300, 300);
-        double approximation = RecallStatistics.ruleOfThreeLowerBound(300);
+        double approximation = RecallStatistics.ruleOfThreeApproximation(300);
         assertEquals(0.9877790253057065, exact, TOLERANCE);
-        assertTrue(Math.abs(exact - approximation) < 0.003, "approximation should be close");
+        assertTrue(
+                approximation > exact,
+                "rule of three must be documented as optimistic: "
+                        + approximation + " vs exact " + exact);
         assertTrue(
                 RecallStatistics.clopperPearsonLowerBound(368, 368) >= 0.99,
                 "368 zero-miss events reach the exact 99% bound");
@@ -164,10 +166,54 @@ class RecallStatisticsTest {
     }
 
     @Test
-    void failureEventsNeededForNinetyNinePercentIsThreeHundred() {
-        assertEquals(300, RecallStatistics.failureEventsForLowerBound(0.99));
-        assertEquals(30, RecallStatistics.failureEventsForLowerBound(0.9));
-        assertEquals(600, RecallStatistics.failureEventsForLowerBound(0.995));
+    void failureEventsAreSizedOnTheExactClopperPearsonBound() {
+        // Exact CP sizing, not the rule of three (which would say 300 for 99%).
+        assertEquals(368, RecallStatistics.failureEventsForLowerBound(0.99));
+        assertEquals(36, RecallStatistics.failureEventsForLowerBound(0.9));
+        assertEquals(736, RecallStatistics.failureEventsForLowerBound(0.995));
+        assertEquals(0, RecallStatistics.failureEventsForLowerBound(0.0));
+        for (double target : new double[] {0.5, 0.9, 0.99, 0.995}) {
+            int events = RecallStatistics.failureEventsForLowerBound(target);
+            assertTrue(
+                    RecallStatistics.clopperPearsonLowerBound(events, events) >= target,
+                    "sizing must reach the target: " + events + " for " + target);
+            assertTrue(
+                    events == 0
+                            || RecallStatistics.clopperPearsonLowerBound(events - 1, events - 1)
+                                    < target,
+                    "sizing must be minimal: " + events + " for " + target);
+        }
+    }
+
+    @Test
+    void largeSampleLowerBoundStaysBelowPointEstimate() {
+        // At n >= 5e8 the continued fraction needs thousands of iterations;
+        // a silent 300-iteration cap used to return a bound above the estimate.
+        for (int trials : new int[] {500_000_000, 1_000_000_000, 2_000_000_000}) {
+            int successes = trials / 2;
+            double pointEstimate = (double) successes / trials;
+            double lowerBound = RecallStatistics.clopperPearsonLowerBound(successes, trials);
+            assertTrue(
+                    lowerBound <= pointEstimate + TOLERANCE,
+                    "lower bound " + lowerBound + " > point estimate " + pointEstimate
+                            + " for " + successes + "/" + trials);
+            assertTrue(
+                    lowerBound > pointEstimate - 0.001,
+                    "lower bound should stay close to the estimate, got " + lowerBound);
+        }
+    }
+
+    @Test
+    void largeSampleLowerBoundIsMonotoneInSuccesses() {
+        int trials = 500_000_000;
+        int base = trials / 2;
+        double previous = -1.0;
+        for (int offset = -2; offset <= 2; offset++) {
+            double current =
+                    RecallStatistics.clopperPearsonLowerBound(base + offset, trials);
+            assertTrue(current >= previous, "lower bound decreased at " + (base + offset));
+            previous = current;
+        }
     }
 
     @Test
@@ -189,7 +235,7 @@ class RecallStatisticsTest {
                 () -> RecallStatistics.clopperPearsonLowerBound(1, 2, 1.0));
         assertThrows(
                 IllegalArgumentException.class,
-                () -> RecallStatistics.ruleOfThreeLowerBound(-1));
+                () -> RecallStatistics.ruleOfThreeApproximation(-1));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> RecallStatistics.failureEventsForLowerBound(1.0));

@@ -42,22 +42,30 @@ class MetricsCollectorTest {
     }
 
     @Test
-    void emptyResultsStillReportTheSelection() {
+    void emptyResultsStillReportTheSelectionAgainstTheUniverse() {
         MetricsReport report = collector.collect(
-                plan(FallbackReason.NONE, id("A"), id("B")), List.of());
-        assertEquals(2, report.totalTests());
+                plan(FallbackReason.NONE, id("A"), id("B")), List.of(), 4);
+        assertEquals(4, report.totalTests());
         assertEquals(2, report.selectedTests());
         assertEquals(0, report.executedTests());
         assertEquals(0, report.skippedTests());
         assertEquals(0L, report.executionDuration());
         assertEquals(0L, report.firstFeedbackDuration());
         assertEquals(0.0, report.fallbackRate());
-        assertEquals(1.0, report.mappingCoverage(), TOLERANCE);
-        assertEquals(100.0, report.selectionPercentage(), TOLERANCE);
+        assertEquals(0.5, report.mappingCoverage(), TOLERANCE);
+        assertEquals(50.0, report.selectionPercentage(), TOLERANCE);
         assertEquals(0.0, report.averageTestDuration(), TOLERANCE);
         assertEquals(0.0, report.precision(), TOLERANCE);
         assertEquals(0.0, report.recall(), TOLERANCE);
         assertEquals(0.0, report.regressionEscapeRate(), TOLERANCE);
+    }
+
+    @Test
+    void coverageIsOneOnlyWhenTheUniverseEqualsTheSelection() {
+        MetricsReport report = collector.collect(
+                plan(FallbackReason.NONE, id("A"), id("B")), List.of(), 2);
+        assertEquals(1.0, report.mappingCoverage(), TOLERANCE);
+        assertEquals(100.0, report.selectionPercentage(), TOLERANCE);
     }
 
     @Test
@@ -70,12 +78,30 @@ class MetricsCollectorTest {
                 List.of(
                         TestExecutionResult.done(a, 100),
                         TestExecutionResult.failed(b, 1, 50, "boom"),
-                        TestExecutionResult.skipped(c, 0)));
-        assertEquals(3, report.executedTests());
+                        TestExecutionResult.skipped(c, 0)),
+                3);
+        // A skipped row is not an execution.
+        assertEquals(2, report.executedTests());
         assertEquals(1, report.skippedTests());
         assertEquals(150L, report.executionDuration());
         assertEquals(100L, report.firstFeedbackDuration());
-        assertEquals(50.0, report.averageTestDuration(), TOLERANCE);
+        assertEquals(75.0, report.averageTestDuration(), TOLERANCE);
+    }
+
+    @Test
+    void skippedRowsAreNotPricedWithHistory() {
+        TestIdentity a = id("A");
+        MetricsReport report = collector.collect(
+                plan(FallbackReason.NONE, a),
+                List.of(TestExecutionResult.skipped(a, 0)),
+                Map.of(a, 500L),
+                null,
+                1);
+        assertEquals(0, report.executedTests());
+        assertEquals(1, report.skippedTests());
+        assertEquals(0L, report.executionDuration());
+        assertEquals(0L, report.firstFeedbackDuration());
+        assertEquals(0.0, report.averageTestDuration(), TOLERANCE);
     }
 
     @Test
@@ -84,7 +110,8 @@ class MetricsCollectorTest {
         TestIdentity b = id("B");
         MetricsReport report = collector.collect(
                 plan(FallbackReason.NONE, a, b),
-                List.of(TestExecutionResult.done(a, 5), TestExecutionResult.done(b, 100)));
+                List.of(TestExecutionResult.done(a, 5), TestExecutionResult.done(b, 100)),
+                2);
         assertEquals(5L, report.firstFeedbackDuration());
     }
 
@@ -95,7 +122,9 @@ class MetricsCollectorTest {
         MetricsReport report = collector.collect(
                 plan(FallbackReason.NONE, a, b),
                 List.of(TestExecutionResult.done(a, 0), TestExecutionResult.done(b, 100)),
-                Map.of(a, 200L, b, 999L));
+                Map.of(a, 200L, b, 999L),
+                null,
+                2);
         // a has no measured duration and uses its history; b is measured, history ignored.
         assertEquals(300L, report.executionDuration());
         assertEquals(150.0, report.averageTestDuration(), TOLERANCE);
@@ -107,16 +136,17 @@ class MetricsCollectorTest {
         TestExecutionResult result = TestExecutionResult.done(a, 10);
         assertEquals(
                 0.0,
-                collector.collect(plan(FallbackReason.NONE, a), List.of(result)).fallbackRate(),
-                TOLERANCE);
-        assertEquals(
-                1.0,
-                collector.collect(plan(FallbackReason.GRAPH_UNAVAILABLE, a), List.of(result))
+                collector.collect(plan(FallbackReason.NONE, a), List.of(result), 1)
                         .fallbackRate(),
                 TOLERANCE);
         assertEquals(
                 1.0,
-                collector.collect(plan(FallbackReason.GLOBAL_CONFIG_CHANGED, a), List.of(result))
+                collector.collect(plan(FallbackReason.GRAPH_UNAVAILABLE, a), List.of(result), 1)
+                        .fallbackRate(),
+                TOLERANCE);
+        assertEquals(
+                1.0,
+                collector.collect(plan(FallbackReason.GLOBAL_CONFIG_CHANGED, a), List.of(result), 1)
                         .fallbackRate(),
                 TOLERANCE);
     }
@@ -144,7 +174,8 @@ class MetricsCollectorTest {
                 plan(FallbackReason.NONE, a),
                 List.of(TestExecutionResult.done(a, 10)),
                 Map.of(),
-                new MetricsCollector.GroundTruth(8, 2, 1));
+                new MetricsCollector.GroundTruth(8, 2, 1),
+                1);
         assertEquals(0.8, report.precision(), TOLERANCE);
         assertEquals(8.0 / 9.0, report.recall(), TOLERANCE);
         assertEquals(1.0 / 9.0, report.regressionEscapeRate(), TOLERANCE);
@@ -157,7 +188,8 @@ class MetricsCollectorTest {
                 plan(FallbackReason.NONE, a),
                 List.of(TestExecutionResult.done(a, 10)),
                 Map.of(),
-                new MetricsCollector.GroundTruth(0, 0, 0));
+                new MetricsCollector.GroundTruth(0, 0, 0),
+                1);
         assertEquals(0.0, report.precision(), TOLERANCE);
         assertEquals(1.0, report.recall(), TOLERANCE);
         assertEquals(0.0, report.regressionEscapeRate(), TOLERANCE);
@@ -177,17 +209,46 @@ class MetricsCollectorTest {
                 List.of(
                         new ExecutionWave(0, List.of(candidate(a))),
                         new ExecutionWave(1, List.of(candidate(a)))));
-        MetricsReport report = collector.collect(plan, List.of());
+        MetricsReport report = collector.collect(plan, List.of(), 1);
         assertEquals(1, report.totalTests());
         assertEquals(1, report.selectedTests());
     }
 
     @Test
     void emptyPlanReportsZeroCoverage() {
-        MetricsReport report = collector.collect(ExecutionPlan.empty(), List.of());
+        MetricsReport report = collector.collect(ExecutionPlan.empty(), List.of(), 0);
         assertEquals(0, report.totalTests());
         assertEquals(0.0, report.mappingCoverage(), TOLERANCE);
         assertEquals(0.0, report.selectionPercentage(), TOLERANCE);
+    }
+
+    @Test
+    void rejectsResultsOutsideThePlan() {
+        TestIdentity a = id("A");
+        TestIdentity b = id("B");
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> collector.collect(
+                        ExecutionPlan.empty(), List.of(TestExecutionResult.done(a, 1)), 0));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> collector.collect(
+                        plan(FallbackReason.NONE, a),
+                        List.of(TestExecutionResult.done(b, 1)),
+                        1));
+    }
+
+    @Test
+    void rejectsDuplicateResultIdentities() {
+        TestIdentity a = id("A");
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> collector.collect(
+                        plan(FallbackReason.NONE, a),
+                        List.of(
+                                TestExecutionResult.done(a, 1),
+                                TestExecutionResult.failed(a, 1, 2, "boom")),
+                        1));
     }
 
     @Test
@@ -195,21 +256,24 @@ class MetricsCollectorTest {
         TestIdentity a = id("A");
         assertThrows(
                 IllegalArgumentException.class,
-                () -> collector.collect(null, List.of()));
+                () -> collector.collect(null, List.of(), 0));
         assertThrows(
                 IllegalArgumentException.class,
-                () -> collector.collect(plan(FallbackReason.NONE, a), null));
+                () -> collector.collect(plan(FallbackReason.NONE, a), null, 1));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> collector.collect(
                         plan(FallbackReason.NONE, a),
-                        java.util.Arrays.asList(TestExecutionResult.done(a, 1), null)));
+                        java.util.Arrays.asList(TestExecutionResult.done(a, 1), null),
+                        1));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> collector.collect(
                         plan(FallbackReason.NONE, a),
                         List.of(TestExecutionResult.done(a, 1)),
-                        Map.of(a, -1L)));
+                        Map.of(a, -1L),
+                        null,
+                        1));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> collector.collect(

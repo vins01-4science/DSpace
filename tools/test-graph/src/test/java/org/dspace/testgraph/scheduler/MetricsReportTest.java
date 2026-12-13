@@ -84,6 +84,14 @@ class MetricsReportTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () -> MetricsReport.builder().executedTests(1).skippedTests(2).build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> MetricsReport.builder()
+                        .totalTests(3)
+                        .selectedTests(1)
+                        .executedTests(1)
+                        .skippedTests(1)
+                        .build());
     }
 
     @Test
@@ -120,15 +128,42 @@ class MetricsReportTest {
                 .totalTests(1)
                 .selectedTests(1)
                 .executedTests(1)
-                .skippedTests(1)
+                .skippedTests(0)
                 .fallbackRate(1.0)
                 .mappingCoverage(1.0)
                 .precision(1.0)
                 .recall(1.0)
                 .selectionPercentage(100.0)
-                .regressionEscapeRate(1.0)
+                .regressionEscapeRate(0.0)
                 .build();
         assertEquals(100.0, report.selectionPercentage());
+    }
+
+    @Test
+    void rejectsExecutedAboveTotalOrSelected() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> MetricsReport.builder().totalTests(1).executedTests(2).build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> MetricsReport.builder()
+                        .totalTests(10)
+                        .selectedTests(2)
+                        .executedTests(3)
+                        .build());
+    }
+
+    @Test
+    void rejectsRecallPlusEscapeRateAboveOne() {
+        // escape rate is 1 - recall; the two cannot both be large.
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> MetricsReport.builder().recall(0.9).regressionEscapeRate(0.2).build());
+        MetricsReport ok = MetricsReport.builder()
+                .recall(0.9)
+                .regressionEscapeRate(0.1)
+                .build();
+        assertEquals(0.9, ok.recall());
     }
 
     @Test
@@ -167,5 +202,28 @@ class MetricsReportTest {
         assertThrows(IllegalArgumentException.class, () -> MetricsReport.fromJson("   "));
         assertThrows(IllegalArgumentException.class, () -> MetricsReport.fromJson("{not json"));
         assertThrows(IllegalArgumentException.class, () -> MetricsReport.fromJson("null"));
+    }
+
+    @Test
+    void rejectsJsonWithMissingCreatorProperties() {
+        // An empty document must not silently become an all-zero report.
+        assertThrows(IllegalArgumentException.class, () -> MetricsReport.fromJson("{}"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> MetricsReport.fromJson("{\"totalTests\": 1}"));
+    }
+
+    @Test
+    void rejectsNullForPrimitiveField() {
+        String json = validReport().toJson().replace("\"recall\":0.9", "\"recall\":null");
+        assertTrue(json.contains("\"recall\":null"), json);
+        assertThrows(IllegalArgumentException.class, () -> MetricsReport.fromJson(json));
+    }
+
+    @Test
+    void rejectsFloatingPointForIntegerField() {
+        String json = validReport().toJson().replace("\"totalTests\":100", "\"totalTests\":1.9");
+        assertTrue(json.contains("\"totalTests\":1.9"), json);
+        assertThrows(IllegalArgumentException.class, () -> MetricsReport.fromJson(json));
     }
 }

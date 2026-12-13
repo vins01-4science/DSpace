@@ -88,8 +88,11 @@ chosen entries explicitly, so replay does not depend on the sampling code.
 }
 ```
 
-Validation: the window is non-empty and ordered, commits are unique, timestamps
-are ISO-8601 instants, `minimumCorpusSize >= 1`.
+Validation: schema version is exactly `1.0`; the window is non-empty and
+ordered; every entry's `mergedAt` lies inside the window (endpoints
+inclusive); timestamps are ISO-8601 instants; commits are canonicalized
+(trimmed, lower case) and unique; `minimumCorpusSize >= 300` (the
+pre-registered floor).
 
 ### 3.4 Minimum corpus size
 
@@ -98,13 +101,16 @@ are ISO-8601 instants, `minimumCorpusSize >= 1`.
   Most PRs are green, so the bound is computed on the failures the corpus
   actually produces.
 - The rule of three (`1 - 3/n`) reaches 99% at `n = 300`, but it is an
-  approximation: the exact Clopper-Pearson bound at 300 zero-miss events is
-  0.9878. **368 zero-miss failure events** are needed for the exact 99% bound
-  (`1 - 0.025^(1/n) >= 0.99`). The report states both numbers.
+  optimistic approximation, never a valid bound: the exact Clopper-Pearson
+  bound at 300 zero-miss events is 0.9878. **368 zero-miss failure events** are
+  needed for the exact 99% bound (`0.025^(1/n) >= 0.99`, i.e.
+  `beta.ppf(0.025, n, 1) >= 0.99`). The report states both numbers.
 - Seeded fault injection (a mutation in a changed production class, replayed
   through the same selective plan) is allowed to create failure events, and is
   recorded per entry. It never replaces a real replay: seeded events are
-  reported as a separate stratum.
+  reported as a separate stratum. *Future integration: no seeded-fault
+  producer exists in the code yet; the stratum is specified here so it cannot
+  be merged into the real-replay bound later.*
 
 ## 4. Procedure
 
@@ -151,6 +157,12 @@ firstFeedbackDuration = duration of the first completed result
 passed, `FN` = unselected or skipped test that failed. Precision is reported but
 not gated: most PRs have no failures, so its denominator is small and noisy.
 
+`totalTests` is the size of the full test universe and is always passed
+explicitly: it is never inferred from the plan selection, which would make the
+gated efficiency metric vacuously 100%. `executedTests` counts results that
+actually ran, excluding skipped ones; a skipped result is never priced with a
+historical duration.
+
 ## 7. Report
 
 The JSON report is the `MetricsReport` plus a validation block:
@@ -160,15 +172,22 @@ The JSON report is the `MetricsReport` plus a validation block:
   "corpusManifest": "sha256 of the manifest file",
   "replays": 300,
   "failureEvents": 368,
-  "recallPointEstimate": 0.9973,
-  "recallLowerBound95": 0.9901,
-  "ruleOfThreeApproximation": 0.9918,
+  "recallPointEstimate": 1.0,
+  "recallLowerBound95": 0.990026,
+  "ruleOfThreeApproximation": 0.991848,
   "flakyExcluded": 4,
-  "falseNegatives": {"flaky": 4, "infrastructure": 1, "missedDependency": 0, "unexplained": 0},
+  "falseNegatives": {"flaky": 4, "infrastructure": 0, "missedDependency": 0, "unexplained": 0},
   "zeroUnexplainedFalseNegatives": true,
   "publication": "bound met"
 }
 ```
+
+The numbers are the code output for 368 zero-miss failure events
+(`RecallStatistics.clopperPearsonLowerBound(368, 368) = 0.990026`,
+`ruleOfThreeApproximation(368) = 0.991848`). *Future integration: no class
+assembles this validation block yet; `MetricsReport` carries the per-replay
+metrics of §6, and the block is the pre-registered shape for the reporting
+integration.*
 
 ## 8. Shadow-mode cost budget
 
@@ -198,7 +217,8 @@ Always publish the numbers, never only the verdict:
 
 - The replay corpus is historical: the impact index used at replay time may be
   newer than the replayed commit, which can only make the selector look better.
-  The report records the index version per replay.
+  The report records the index version per replay. *Future integration: the
+  replay report does not record the index version yet.*
 - Seeded faults are synthetic and weigh the corpus towards failures that the
   graph is likely to catch; they are reported as a separate stratum and never
   merged into the real-replay bound.

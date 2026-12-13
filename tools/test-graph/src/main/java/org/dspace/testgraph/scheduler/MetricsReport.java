@@ -8,7 +8,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  * Immutable metrics report for one selective execution.
  *
  * <p>The model carries the M5 metrics of PLAN §8 plus the SPEC §11 extras.
- * Counts are test counts; {@code executionDuration}, {@code firstFeedbackDuration}
+ * Counts are test counts: {@code executedTests} counts tests that actually
+ * ran, {@code skippedTests} counts selected tests that did not, so
+ * {@code executedTests + skippedTests <= selectedTests <= totalTests}.
+ * {@code executionDuration}, {@code firstFeedbackDuration}
  * and {@code averageTestDuration} are milliseconds. Rates
  * ({@code fallbackRate}, {@code mappingCoverage}, {@code precision},
  * {@code recall}, {@code regressionEscapeRate}) are ratios in {@code [0, 1]};
@@ -20,7 +23,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  * {@code selectionPercentage = 100 * selectedTests / totalTests} (SPEC §11).</p>
  *
  * <p>Instances are created through {@link #builder()}, which validates every
- * field, and serialize to and from JSON with Jackson.</p>
+ * field, and serialize to and from JSON with Jackson. Deserialization is
+ * strict: a missing field, a null for a primitive or a floating-point number
+ * for an integer field is rejected instead of silently becoming zero or
+ * truncated. Cross-field invariants are enforced on every instance:
+ * {@code executedTests + skippedTests <= selectedTests <= totalTests}
+ * and {@code recall + regressionEscapeRate <= 1}.</p>
  *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
@@ -40,7 +48,14 @@ public record MetricsReport(
         double regressionEscapeRate) {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper()
-            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            // Jackson 2.18 spells "reject float for int" as disabling the
+            // permissive ACCEPT_FLOAT_AS_INT default.
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES);
+
+    private static final double RATE_TOLERANCE = 1e-9;
 
     public MetricsReport {
         requireNonNegative(totalTests, "totalTests");
@@ -52,14 +67,31 @@ public record MetricsReport(
         if (selectedTests > totalTests) {
             throw new IllegalArgumentException("selectedTests must not exceed totalTests");
         }
-        if (skippedTests > executedTests) {
-            throw new IllegalArgumentException("skippedTests must not exceed executedTests");
+        if (executedTests > totalTests) {
+            throw new IllegalArgumentException("executedTests must not exceed totalTests");
+        }
+        if (skippedTests > totalTests) {
+            throw new IllegalArgumentException("skippedTests must not exceed totalTests");
+        }
+        if (executedTests > selectedTests) {
+            throw new IllegalArgumentException("executedTests must not exceed selectedTests");
+        }
+        if (skippedTests > selectedTests) {
+            throw new IllegalArgumentException("skippedTests must not exceed selectedTests");
+        }
+        if ((long) executedTests + skippedTests > selectedTests) {
+            throw new IllegalArgumentException(
+                    "executedTests + skippedTests must not exceed selectedTests");
         }
         requireRate(fallbackRate, "fallbackRate");
         requireRate(mappingCoverage, "mappingCoverage");
         requireRate(precision, "precision");
         requireRate(recall, "recall");
         requireRate(regressionEscapeRate, "regressionEscapeRate");
+        if (recall + regressionEscapeRate > 1.0 + RATE_TOLERANCE) {
+            throw new IllegalArgumentException(
+                    "recall + regressionEscapeRate must not exceed 1");
+        }
         if (!Double.isFinite(selectionPercentage)
                 || selectionPercentage < 0.0
                 || selectionPercentage > 100.0) {

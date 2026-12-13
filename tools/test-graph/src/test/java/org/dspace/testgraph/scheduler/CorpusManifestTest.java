@@ -26,7 +26,7 @@ class CorpusManifestTest {
                 "every tenth merged PR in the window, seeded by PR number",
                 new CorpusManifest.Window(
                         "2025-01-01T00:00:00Z", "2025-12-31T23:59:59Z"),
-                5,
+                300,
                 "Replay corpus for M5 shadow validation.");
     }
 
@@ -42,7 +42,7 @@ class CorpusManifestTest {
         assertEquals("abc1234", manifest.entries().get(0).commit());
         assertEquals(42, manifest.entries().get(0).pr());
         assertEquals("2025-06-01T12:00:00Z", manifest.entries().get(0).mergedAt());
-        assertEquals(5, manifest.minimumCorpusSize());
+        assertEquals(300, manifest.minimumCorpusSize());
     }
 
     @Test
@@ -50,7 +50,7 @@ class CorpusManifestTest {
         CorpusManifest manifest = manifest(List.of(entry("abc1234"), entry("def5678")));
         String json = manifest.toJson();
         assertTrue(json.contains("\"samplingRule\""), json);
-        assertTrue(json.contains("\"minimumCorpusSize\":5"), json);
+        assertTrue(json.contains("\"minimumCorpusSize\":300"), json);
         assertEquals(manifest, CorpusManifest.fromJson(json));
     }
 
@@ -73,6 +73,47 @@ class CorpusManifestTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () -> manifest(List.of(entry("abc1234"), entry("abc1234"))));
+    }
+
+    @Test
+    void canonicalizesCommitsBeforeDeduplicating() {
+        CorpusManifest manifest = manifest(List.of(entry("  ABC1234  ")));
+        assertEquals("abc1234", manifest.entries().get(0).commit());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> manifest(List.of(entry("abc1234"), entry(" ABC1234 "))));
+    }
+
+    @Test
+    void rejectsUnsupportedSchemaVersion() {
+        CorpusManifest.CorpusEntry entry = entry("abc1234");
+        CorpusManifest.Window window =
+                new CorpusManifest.Window("2025-01-01T00:00:00Z", "2025-12-31T23:59:59Z");
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new CorpusManifest("2.0", List.of(entry), "rule", window, 300, "notes"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new CorpusManifest("1", List.of(entry), "rule", window, 300, "notes"));
+    }
+
+    @Test
+    void rejectsEntriesOutsideTheWindow() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> manifest(List.of(
+                        new CorpusManifest.CorpusEntry(
+                                "abc1234", 1, "2024-12-31T23:59:59Z"))));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> manifest(List.of(
+                        new CorpusManifest.CorpusEntry(
+                                "abc1234", 1, "2026-01-01T00:00:00Z"))));
+        // Window endpoints are inclusive.
+        CorpusManifest edge = manifest(List.of(
+                new CorpusManifest.CorpusEntry("abc1234", 1, "2025-01-01T00:00:00Z"),
+                new CorpusManifest.CorpusEntry("def5678", 2, "2025-12-31T23:59:59Z")));
+        assertEquals(2, edge.entries().size());
     }
 
     @Test
@@ -124,6 +165,13 @@ class CorpusManifestTest {
                 () -> new CorpusManifest("1.0", List.of(entry), "rule", window, 0, "notes"));
         assertThrows(
                 IllegalArgumentException.class,
+                () -> new CorpusManifest("1.0", List.of(entry), "rule", window, 299, "notes"));
+        assertEquals(
+                300,
+                new CorpusManifest("1.0", List.of(entry), "rule", window, 300, "notes")
+                        .minimumCorpusSize());
+        assertThrows(
+                IllegalArgumentException.class,
                 () -> new CorpusManifest("1.0", List.of(entry), "rule", null, 5, "notes"));
         assertThrows(
                 IllegalArgumentException.class,
@@ -150,11 +198,12 @@ class CorpusManifestTest {
                   ],
                   "samplingRule": "rule",
                   "window": {"from": "2025-01-01T00:00:00Z", "to": "2025-12-31T23:59:59Z"},
-                  "minimumCorpusSize": 2,
+                  "minimumCorpusSize": 300,
                   "notes": ""
                 }
                 """;
-        assertThrows(IllegalArgumentException.class, () -> CorpusManifest.fromJson(duplicateCommits));
+        assertThrows(
+                IllegalArgumentException.class, () -> CorpusManifest.fromJson(duplicateCommits));
     }
 
     @Test
@@ -165,13 +214,13 @@ class CorpusManifestTest {
                   "entries": [],
                   "samplingRule": "rule",
                   "window": {"from": "2025-01-01T00:00:00Z", "to": "2025-12-31T23:59:59Z"},
-                  "minimumCorpusSize": 1,
+                  "minimumCorpusSize": 300,
                   "notes": "",
                   "futureField": {"nested": true}
                 }
                 """;
         CorpusManifest manifest = CorpusManifest.fromJson(json);
-        assertEquals(1, manifest.minimumCorpusSize());
+        assertEquals(300, manifest.minimumCorpusSize());
     }
 
     @Test
@@ -185,7 +234,7 @@ class CorpusManifestTest {
                   ],
                   "samplingRule": "rule",
                   "window": {"from": "2025-01-01T00:00:00Z", "to": "2025-12-31T23:59:59Z"},
-                  "minimumCorpusSize": 2,
+                  "minimumCorpusSize": 300,
                   "notes": ""
                 }
                 """;

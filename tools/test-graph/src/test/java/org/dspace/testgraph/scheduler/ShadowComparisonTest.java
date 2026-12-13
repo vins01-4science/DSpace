@@ -152,6 +152,65 @@ class ShadowComparisonTest {
     }
 
     @Test
+    void passingRetryIsNotAConfirmedFailure() {
+        // The last attempt passed: the failure was not confirmed, it is
+        // unreproduced, not a false negative either.
+        TestIdentity a = id("A");
+        ShadowComparison.Report report = ShadowComparison.compare(
+                List.of(failed(a), passed(a)), List.of(failed(a)));
+        assertEquals(0, report.confirmedFailures());
+        assertEquals(1, report.unreproducedFailures());
+        assertEquals(0, report.falseNegatives().size());
+    }
+
+    @Test
+    void failureAfterAPassIsStillConfirmed() {
+        TestIdentity a = id("A");
+        ShadowComparison.Report report = ShadowComparison.compare(
+                List.of(passed(a), failed(a)), List.of(failed(a)));
+        assertEquals(1, report.confirmedFailures());
+        assertEquals(0, report.unreproducedFailures());
+    }
+
+    @Test
+    void canonicalMergeKeepsSkippedOverDone() {
+        // ExecutionState defines SKIPPED > DONE; a merged selective state must
+        // follow that canonical precedence, so the test counts as missed.
+        TestIdentity a = id("A");
+        ShadowComparison.Report report = ShadowComparison.compare(
+                List.of(passed(a), skipped(a)), List.of(failed(a)));
+        assertEquals(1, report.falseNegatives().size());
+        assertEquals(0, report.unreproducedFailures());
+    }
+
+    @Test
+    void recordedFlakyWithoutRerunPassStaysUnexplained() {
+        TestIdentity a = id("A");
+        ShadowComparison.Report report = ShadowComparison.compare(
+                List.of(skipped(a)),
+                List.of(failed(a)),
+                List.of(failed(a)),
+                Map.of(a, ShadowComparison.FalseNegativeCategory.FLAKY));
+        assertEquals(
+                ShadowComparison.FalseNegativeCategory.UNEXPLAINED,
+                report.falseNegatives().get(0).category());
+        assertFalse(report.zeroUnexplainedFalseNegatives());
+    }
+
+    @Test
+    void recordedFlakyWithRerunPassIsFlaky() {
+        TestIdentity a = id("A");
+        ShadowComparison.Report report = ShadowComparison.compare(
+                List.of(skipped(a)),
+                List.of(failed(a)),
+                List.of(passed(a)),
+                Map.of(a, ShadowComparison.FalseNegativeCategory.FLAKY));
+        assertEquals(
+                ShadowComparison.FalseNegativeCategory.FLAKY,
+                report.falseNegatives().get(0).category());
+    }
+
+    @Test
     void selectivePassWithFullFailureIsNotAFalseNegative() {
         // Strict definition: only skipped or unselected tests are candidates.
         TestIdentity a = id("A");
@@ -195,7 +254,8 @@ class ShadowComparisonTest {
     @Test
     void rejectsNullInputsAndElements() {
         TestIdentity a = id("A");
-        assertThrows(IllegalArgumentException.class, () -> ShadowComparison.compare(null, List.of()));
+        assertThrows(
+                IllegalArgumentException.class, () -> ShadowComparison.compare(null, List.of()));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> ShadowComparison.compare(List.of(), null));
