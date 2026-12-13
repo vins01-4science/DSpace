@@ -4,7 +4,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Executes one wave through an injected {@link TestRunner}.
@@ -28,20 +34,85 @@ import java.util.TreeMap;
  * <p>Results are returned sorted by {@link TestIdentity}, so the output is
  * deterministic for any permutation of the same wave.</p>
  *
+ * <p><strong>Parallel dispatch (M4):</strong> a constructor overload accepting a
+ * {@link WorkerPool.Config} dispatches the groups through a {@link WorkerPool}
+ * with separate UNIT and INTEGRATION capacities instead of running them one by
+ * one. Submission is bounded by the pool capacity, results are still sorted by
+ * identity, and a worker failure keeps the FAILED propagation of the sequential
+ * path. A further overload injects a {@link ResourceLockManager} and a
+ * {@link ResourceResolver}: the worker acquires the group's exclusive resources
+ * before running it, so groups sharing a resource serialize while unrelated
+ * groups run in parallel. The original constructors keep the sequential
+ * behavior, including its interrupt semantics (an interrupt stops dispatching
+ * the remaining groups); in pool mode an interrupt stops new submissions, the
+ * flag is restored on the caller, and groups already submitted run to
+ * completion, as documented by {@link WorkerPool}.</p>
+ *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class WaveExecutor implements WaveDispatcher {
 
     private final MavenRunnerAdapter adapter;
     private final TestRunner runner;
+    private final WorkerPool.Config poolConfig;
+    private final ResourceLockManager resourceLocks;
+    private final ResourceResolver resourceResolver;
 
     public WaveExecutor(TestRunner runner) {
         this(new MavenRunnerAdapter(), runner);
     }
 
     public WaveExecutor(MavenRunnerAdapter adapter, TestRunner runner) {
+        this(adapter, runner, null, null, null);
+    }
+
+    /** Dispatches the groups through a worker pool with the given capacities. */
+    public WaveExecutor(TestRunner runner, WorkerPool.Config poolConfig) {
+        this(new MavenRunnerAdapter(), runner, poolConfig, null, null);
+    }
+
+    /** Dispatches the groups through a worker pool with the given capacities. */
+    public WaveExecutor(
+            MavenRunnerAdapter adapter, TestRunner runner, WorkerPool.Config poolConfig) {
+        this(adapter, runner, poolConfig, null, null);
+    }
+
+    /**
+     * Dispatches through a worker pool and serializes groups that share an
+     * exclusive resource.
+     */
+    public WaveExecutor(
+            TestRunner runner,
+            WorkerPool.Config poolConfig,
+            ResourceLockManager resourceLocks,
+            ResourceResolver resourceResolver) {
+        this(new MavenRunnerAdapter(), runner, poolConfig, resourceLocks, resourceResolver);
+    }
+
+    /**
+     * Dispatches through a worker pool and serializes groups that share an
+     * exclusive resource. The lock manager and the resolver are optional but
+     * must be provided together.
+     */
+    public WaveExecutor(
+            MavenRunnerAdapter adapter,
+            TestRunner runner,
+            WorkerPool.Config poolConfig,
+            ResourceLockManager resourceLocks,
+            ResourceResolver resourceResolver) {
         this.adapter = Objects.requireNonNull(adapter, "adapter must not be null");
         this.runner = Objects.requireNonNull(runner, "runner must not be null");
+        if ((resourceLocks == null) != (resourceResolver == null)) {
+            throw new IllegalArgumentException(
+                    "resourceLocks and resourceResolver must be provided together");
+        }
+        if (resourceLocks != null && poolConfig == null) {
+            throw new IllegalArgumentException(
+                    "resource locking requires a worker pool configuration");
+        }
+        this.poolConfig = poolConfig;
+        this.resourceLocks = resourceLocks;
+        this.resourceResolver = resourceResolver;
     }
 
     /**
@@ -61,7 +132,13 @@ public final class WaveExecutor implements WaveDispatcher {
     @Override
     public List<TestExecutionResult> dispatch(List<ExecutionCandidate> candidates) {
         Objects.requireNonNull(candidates, "candidates must not be null");
+        return poolConfig == null
+                ? dispatchSequentially(candidates)
+                : dispatchThroughPool(candidates);
+    }
 
+    private List<TestExecutionResult> dispatchSequentially(
+            List<ExecutionCandidate> candidates) {
         Map<TestIdentity, ExecutionCandidate> deduplicated =
                 new TreeMap<>(TestIdentity.DETERMINISTIC_ORDER);
         for (ExecutionCandidate candidate : candidates) {
@@ -82,7 +159,7 @@ public final class WaveExecutor implements WaveDispatcher {
 
         List<TestExecutionResult> results = new ArrayList<>();
         for (Map.Entry<GroupKey, List<ExecutionCandidate>> group : groups.entrySet()) {
-            results.addAll(executeGroup(group.getKey(), group.getValue()));
+            results.addAll(executeGroup(group.getKey(), group.getValue(), null));
             if (Thread.currentThread().isInterrupted()) {
                 break;
             }
@@ -92,8 +169,140 @@ public final class WaveExecutor implements WaveDispatcher {
         return List.copyOf(results);
     }
 
+    /**
+     * Submits groups to a bounded worker pool. At most one pool capacity worth
+     * of groups is in flight, so an interrupt stops submitting new groups
+     * instead of queueing the whole wave; futures already submitted are still
+     * awaited (they cannot be un-submitted) before the interrupt flag is
+     * restored on the caller.
+     */
+    private List<TestExecutionResult> dispatchThroughPool(
+            List<ExecutionCandidate> candidates) {
+        List<ModuleExecutionGroup> groups = ModuleExecutionGroup.groupAll(candidates);
+        if (groups.isEmpty()) {
+            return List.of();
+        }
+
+        AtomicBoolean workerInterrupted = new AtomicBoolean();
+        WorkerPool.GroupWorker worker =
+                group -> executePooledGroup(group, workerInterrupted);
+        int window = poolConfig.unitCapacity() + poolConfig.integrationCapacity();
+        boolean interrupted = false;
+        List<TestExecutionResult> results = new ArrayList<>();
+
+        try (WorkerPool pool = new WorkerPool(poolConfig)) {
+            List<Submitted> inFlight = new ArrayList<>();
+            int next = 0;
+            while (true) {
+                while (!interrupted && next < groups.size() && inFlight.size() < window) {
+                    ModuleExecutionGroup group = groups.get(next++);
+                    inFlight.add(new Submitted(group, pool.submit(group, worker)));
+                }
+                if (inFlight.isEmpty()) {
+                    break;
+                }
+                Submitted current = inFlight.remove(0);
+                if (interrupted) {
+                    results.addAll(await(current));
+                    continue;
+                }
+                try {
+                    results.addAll(current.future().get());
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                    results.addAll(await(current));
+                } catch (ExecutionException e) {
+                    results.addAll(failedGroup(
+                            current.group().identities(), describe(e.getCause())));
+                } catch (CancellationException e) {
+                    results.addAll(failedGroup(
+                            current.group().identities(), "group was cancelled"));
+                }
+                if (workerInterrupted.get()) {
+                    interrupted = true;
+                }
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        results.sort((left, right) ->
+                TestIdentity.DETERMINISTIC_ORDER.compare(left.identity(), right.identity()));
+        return List.copyOf(results);
+    }
+
+    /**
+     * Awaits one already-submitted group without reacting to the caller's
+     * interrupt flag: the group cannot be un-submitted, so its outcome is
+     * collected instead of being lost.
+     */
+    private static List<TestExecutionResult> await(Submitted submitted) {
+        try {
+            return submitted.future().join();
+        } catch (CompletionException e) {
+            return failedGroup(
+                    submitted.group().identities(), describe(e.getCause()));
+        } catch (CancellationException e) {
+            return failedGroup(submitted.group().identities(), "group was cancelled");
+        }
+    }
+
+    /**
+     * Runs one group on a pool worker, holding its exclusive resources for the
+     * whole execution when resource locking is configured.
+     */
+    private List<TestExecutionResult> executePooledGroup(
+            ModuleExecutionGroup group, AtomicBoolean workerInterrupted) {
+        ResourceLockManager.ResourceLock resources = null;
+        try {
+            resources = acquireResources(group);
+            return executeGroup(
+                    new GroupKey(group.module(), group.testType()),
+                    group.candidates(),
+                    workerInterrupted);
+        } catch (InterruptedException e) {
+            workerInterrupted.set(true);
+            // The interrupt was consumed into a FAILED result and the shared
+            // flag: clearing it keeps the pooled thread usable for queued work.
+            Thread.interrupted();
+            return failedGroup(group.identities(), describe(e));
+        } catch (RuntimeException | Error e) {
+            return failedGroup(group.identities(), describe(e));
+        } finally {
+            if (workerInterrupted.get()) {
+                // The interrupt was already turned into a FAILED result and
+                // signalled to the caller: do not poison the pooled thread.
+                Thread.interrupted();
+            }
+            if (resources != null) {
+                resources.close();
+            }
+        }
+    }
+
+    private ResourceLockManager.ResourceLock acquireResources(ModuleExecutionGroup group)
+            throws InterruptedException {
+        if (resourceLocks == null) {
+            return null;
+        }
+        Set<ResourceDescriptor> resources = Objects.requireNonNull(
+                resourceResolver.resolve(group),
+                "resource resolver must not return null");
+        if (resources.isEmpty()) {
+            return null;
+        }
+        return resourceLocks.acquire(resources.toArray(new ResourceDescriptor[0]));
+    }
+
+    private record Submitted(
+            ModuleExecutionGroup group,
+            CompletableFuture<List<TestExecutionResult>> future) {
+    }
+
     private List<TestExecutionResult> executeGroup(
-            GroupKey group, List<ExecutionCandidate> candidates) {
+            GroupKey group,
+            List<ExecutionCandidate> candidates,
+            AtomicBoolean workerInterrupted) {
         List<String> testClasses = candidates.stream()
                 .map(ExecutionCandidate::testClass)
                 .distinct()
@@ -116,6 +325,9 @@ public final class WaveExecutor implements WaveDispatcher {
         } catch (Throwable throwable) {
             if (throwable instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
+                if (workerInterrupted != null) {
+                    workerInterrupted.set(true);
+                }
             }
             return failedGroup(identities, describe(throwable));
         }
