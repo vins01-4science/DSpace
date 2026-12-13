@@ -301,6 +301,27 @@ class WaveExecutorTest {
     }
 
     @Test
+    void duplicateVerdictsKeepTheHighestPrecedenceSoAFailureIsNeverLost() {
+        TestIdentity identity = new TestIdentity("dspace-api", "org.dspace.a.ATest");
+        TestExecutionResult done = TestExecutionResult.done(identity, 0L);
+        TestExecutionResult failed =
+                TestExecutionResult.failed(identity, 1, 0L, "late failure");
+
+        for (List<TestExecutionResult> verdicts
+                : List.of(List.of(done, failed), List.of(failed, done))) {
+            FakeTestRunner runner = new FakeTestRunner();
+            runner.behavior = task -> verdicts;
+
+            List<TestExecutionResult> results = new WaveExecutor(runner).execute(wave(
+                    candidate("dspace-api", "org.dspace.a.ATest", TestType.UNIT)));
+
+            assertEquals(1, results.size(), verdicts.toString());
+            assertEquals(ExecutionState.FAILED, results.get(0).state(), verdicts.toString());
+            assertEquals("late failure", results.get(0).failureMessage(), verdicts.toString());
+        }
+    }
+
+    @Test
     void rejectsNullWave() {
         WaveExecutor executor = new WaveExecutor(new FakeTestRunner());
 

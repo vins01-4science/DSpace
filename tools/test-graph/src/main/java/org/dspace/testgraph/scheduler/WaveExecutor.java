@@ -125,6 +125,8 @@ public final class WaveExecutor implements WaveDispatcher {
      * Keeps exactly one verdict per selected identity. Verdicts for foreign
      * identities are ignored and a selected identity the runner did not
      * account for becomes FAILED: a missing verdict is never a success.
+     * Duplicate verdicts are merged by {@link ExecutionState} precedence, so a
+     * failure is never masked by an earlier DONE.
      */
     private static List<TestExecutionResult> normalize(
             List<TestIdentity> identities, List<TestExecutionResult> verdicts) {
@@ -133,7 +135,8 @@ public final class WaveExecutor implements WaveDispatcher {
         if (verdicts != null) {
             for (TestExecutionResult verdict : verdicts) {
                 if (verdict != null && identities.contains(verdict.identity())) {
-                    byIdentity.putIfAbsent(verdict.identity(), verdict);
+                    byIdentity.merge(
+                            verdict.identity(), verdict, WaveExecutor::higherPrecedence);
                 }
             }
         }
@@ -151,6 +154,13 @@ public final class WaveExecutor implements WaveDispatcher {
             results.add(verdict);
         }
         return results;
+    }
+
+    private static TestExecutionResult higherPrecedence(
+            TestExecutionResult existing, TestExecutionResult incoming) {
+        return incoming.state().precedence() > existing.state().precedence()
+                ? incoming
+                : existing;
     }
 
     private static List<TestExecutionResult> failedGroup(

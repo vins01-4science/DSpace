@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -60,6 +61,12 @@ public final class MavenTestRunner implements TestRunner {
     static final String SUREFIRE_REPORTS = "surefire-reports";
     static final String FAILSAFE_REPORTS = "failsafe-reports";
 
+    /** Upper bound for one XML report; anything larger is a verdict, not a parse. */
+    static final long MAX_REPORT_BYTES = 64L * 1024 * 1024;
+
+    /** A fully qualified class name: at least one package segment, no path separators. */
+    private static final Pattern TEST_CLASS_NAME = Pattern.compile("^[\\w$]+(\\.[\\w$]+)+$");
+
     private static final String REPORT_PREFIX = "TEST-";
     private static final String REPORT_SUFFIX = ".xml";
 
@@ -75,7 +82,9 @@ public final class MavenTestRunner implements TestRunner {
     }
 
     public MavenTestRunner(Path projectRoot, ProcessRunner processRunner) {
-        this.projectRoot = Objects.requireNonNull(projectRoot, "projectRoot must not be null");
+        this.projectRoot = Objects.requireNonNull(projectRoot, "projectRoot must not be null")
+                .toAbsolutePath()
+                .normalize();
         this.processRunner = Objects.requireNonNull(processRunner, "processRunner must not be null");
     }
 
@@ -97,9 +106,27 @@ public final class MavenTestRunner implements TestRunner {
      * Directory Maven writes the reports to for a module and test type.
      */
     public Path reportDirectory(String module, TestType testType) {
-        Objects.requireNonNull(module, "module must not be null");
         Objects.requireNonNull(testType, "testType must not be null");
-        return projectRoot.resolve(module).resolve("target").resolve(reportDirectoryName(testType));
+        return moduleDirectory(module).resolve("target").resolve(reportDirectoryName(testType));
+    }
+
+    /**
+     * Resolves a module against the project root and refuses anything that would
+     * leave it: an absolute path or a relative one containing {@code ..}.
+     */
+    private Path moduleDirectory(String module) {
+        Objects.requireNonNull(module, "module must not be null");
+        Path relative = Path.of(module);
+        if (relative.isAbsolute()) {
+            throw new IllegalArgumentException(
+                    "module must be relative to the project root: " + module);
+        }
+        Path resolved = projectRoot.resolve(relative).normalize();
+        if (!resolved.startsWith(projectRoot)) {
+            throw new IllegalArgumentException(
+                    "module must stay inside the project root: " + module);
+        }
+        return resolved;
     }
 
     private static String reportDirectoryName(TestType testType) {
@@ -136,8 +163,25 @@ public final class MavenTestRunner implements TestRunner {
     }
 
     private TestExecutionResult verdict(TestType testType, TestIdentity identity, int exitCode) {
-        Path report = reportDirectory(identity.module(), testType)
-                .resolve(REPORT_PREFIX + identity.testClass() + REPORT_SUFFIX);
+        if (!TEST_CLASS_NAME.matcher(identity.testClass()).matches()) {
+            return TestExecutionResult.failed(
+                    identity,
+                    exitCode,
+                    0L,
+                    "invalid test class name " + identity.testClass());
+        }
+        Path directory = reportDirectory(identity.module(), testType);
+        Path report = directory
+                .resolve(REPORT_PREFIX + identity.testClass() + REPORT_SUFFIX)
+                .normalize();
+        if (!report.startsWith(directory)) {
+            return TestExecutionResult.failed(
+                    identity,
+                    exitCode,
+                    0L,
+                    "report path escapes " + reportDirectoryName(testType)
+                            + ": " + identity.testClass());
+        }
         if (!Files.isRegularFile(report)) {
             return TestExecutionResult.failed(
                     identity,
@@ -178,6 +222,10 @@ public final class MavenTestRunner implements TestRunner {
     }
 
     private static ReportVerdict parse(Path report) throws Exception {
+        if (Files.size(report) > MAX_REPORT_BYTES) {
+            throw new IllegalArgumentException(
+                    "report is larger than " + MAX_REPORT_BYTES + " bytes");
+        }
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         factory.setExpandEntityReferences(false);
@@ -203,11 +251,14 @@ public final class MavenTestRunner implements TestRunner {
         });
         Document document = builder.parse(report.toFile());
         Element root = document.getDocumentElement();
+        if (root == null || !"testsuite".equals(root.getTagName())) {
+            throw new IllegalArgumentException("root element is not <testsuite>");
+        }
 
-        int tests = intAttributeOrCount(root, "tests", "testcase");
-        int failures = intAttributeOrCount(root, "failures", "failure");
-        int errors = intAttributeOrCount(root, "errors", "error");
-        int skipped = intAttributeOrCount(root, "skipped", "skipped");
+        long tests = longAttributeOrCount(root, "tests", "testcase");
+        long failures = longAttributeOrCount(root, "failures", "failure");
+        long errors = longAttributeOrCount(root, "errors", "error");
+        long skipped = longAttributeOrCount(root, "skipped", "skipped");
 
         if (failures > 0 || errors > 0) {
             return new ReportVerdict(
@@ -215,24 +266,44 @@ public final class MavenTestRunner implements TestRunner {
                     "report " + report.getFileName() + ": "
                             + failures + " failure(s), " + errors + " error(s)");
         }
-        if (tests == 0 || skipped >= tests) {
+        if (tests == 0) {
+            // A selected class that executed nothing is not green.
+            return new ReportVerdict(
+                    ExecutionState.FAILED,
+                    "report " + report.getFileName() + ": no tests executed");
+        }
+        if (skipped >= tests) {
             return new ReportVerdict(ExecutionState.SKIPPED, null);
         }
         return new ReportVerdict(ExecutionState.DONE, null);
     }
 
-    private static int intAttributeOrCount(Element root, String attribute, String elementName) {
-        if (root.hasAttribute(attribute)) {
-            String value = root.getAttribute(attribute).trim();
-            try {
-                return Integer.parseInt(value);
-            } catch (NumberFormatException e) {
-                throw new IllegalArgumentException(
-                        "invalid " + attribute + " attribute '" + value + "'", e);
-            }
-        }
+    /**
+     * Reads a counter as {@code max(declared attribute, child element count)},
+     * so a report cannot declare zero failures while carrying a failure child.
+     * Counts are {@code long}: a huge attribute must not overflow, and negative
+     * or non-numeric values are an invalid report.
+     */
+    private static long longAttributeOrCount(
+            Element root, String attribute, String elementName) {
         NodeList elements = root.getElementsByTagName(elementName);
-        return elements.getLength();
+        long count = elements.getLength();
+        if (!root.hasAttribute(attribute)) {
+            return count;
+        }
+        String value = root.getAttribute(attribute).trim();
+        long declared;
+        try {
+            declared = Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "invalid " + attribute + " attribute '" + value + "'", e);
+        }
+        if (declared < 0) {
+            throw new IllegalArgumentException(
+                    "negative " + attribute + " attribute '" + value + "'");
+        }
+        return Math.max(declared, count);
     }
 
     private static String describe(Throwable throwable) {

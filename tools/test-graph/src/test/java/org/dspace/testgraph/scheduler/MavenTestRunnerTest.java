@@ -2,12 +2,18 @@ package org.dspace.testgraph.scheduler;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
+import java.util.Comparator;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -57,14 +63,36 @@ class MavenTestRunnerTest {
         return new TestExecutionTask(List.of(identities), testType, List.of("mvn", "test"));
     }
 
+    private static Path reportPath(Path root, TestType testType, String fqcn) {
+        return root.resolve(MODULE).resolve("target")
+                .resolve(testType == TestType.UNIT ? "surefire-reports" : "failsafe-reports")
+                .resolve("TEST-" + fqcn + ".xml");
+    }
+
     private static Path writeReport(
             Path root, TestType testType, String fqcn, String xml) throws IOException {
-        Path directory = root.resolve(MODULE).resolve("target")
-                .resolve(testType == TestType.UNIT ? "surefire-reports" : "failsafe-reports");
-        Files.createDirectories(directory);
-        Path report = directory.resolve("TEST-" + fqcn + ".xml");
+        Path report = reportPath(root, testType, fqcn);
+        Files.createDirectories(report.getParent());
         Files.writeString(report, xml.formatted(fqcn, fqcn, fqcn));
         return report;
+    }
+
+    private static void writeRawReport(
+            Path root, TestType testType, String fqcn, String xml) throws IOException {
+        Path report = reportPath(root, testType, fqcn);
+        Files.createDirectories(report.getParent());
+        Files.writeString(report, xml);
+    }
+
+    private static void deleteRecursively(Path path) throws IOException {
+        if (!Files.exists(path)) {
+            return;
+        }
+        try (var entries = Files.walk(path)) {
+            for (Path entry : entries.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(entry);
+            }
+        }
     }
 
     private static TestExecutionResult resultOf(
@@ -141,7 +169,7 @@ class MavenTestRunnerTest {
     }
 
     @Test
-    void reportWithoutExecutedTestsIsNotDone() throws Exception {
+    void reportWithoutExecutedTestsIsFailedNotSkipped() throws Exception {
         MavenTestRunner runner = new MavenTestRunner(root, command -> {
             writeReport(root, TestType.UNIT, A.testClass(), """
                     <?xml version="1.0" encoding="UTF-8"?>
@@ -152,7 +180,7 @@ class MavenTestRunnerTest {
 
         List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
 
-        assertEquals(ExecutionState.SKIPPED, results.get(0).state());
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
     }
 
     @Test
@@ -252,5 +280,236 @@ class MavenTestRunnerTest {
         runner.run(task);
 
         assertEquals(List.of(List.of("mvn", "test", "-Dtest=" + A.testClass())), executed);
+    }
+
+    @Test
+    void failureElementWinsOverAFailuresAttributeOfZero() throws Exception {
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            writeReport(root, TestType.UNIT, A.testClass(), """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <testsuite name="%s" tests="1" failures="0" errors="0" skipped="0">
+                      <testcase name="one" classname="%s">
+                        <failure message="boom">stack</failure>
+                      </testcase>
+                    </testsuite>
+                    """);
+            return 0;
+        });
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
+
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
+    }
+
+    @Test
+    void errorElementWinsOverAnErrorsAttributeOfZero() throws Exception {
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            writeReport(root, TestType.UNIT, A.testClass(), """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <testsuite name="%s" tests="1" failures="0" errors="0" skipped="0">
+                      <testcase name="one" classname="%s">
+                        <error message="kaput">stack</error>
+                      </testcase>
+                    </testsuite>
+                    """);
+            return 0;
+        });
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
+
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
+    }
+
+    @Test
+    void errorsAttributeAloneIsFailed() throws Exception {
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            writeReport(root, TestType.UNIT, A.testClass(), """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <testsuite name="%s" tests="1" failures="0" errors="1" skipped="0">
+                      <testcase name="one" classname="%s"/>
+                    </testsuite>
+                    """);
+            return 0;
+        });
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
+
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
+        assertTrue(results.get(0).failureMessage().contains("error"));
+    }
+
+    @Test
+    void negativeCounterIsFailedNeverDone() throws Exception {
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            writeReport(root, TestType.UNIT, A.testClass(), """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <testsuite name="%s" tests="1" failures="-1" errors="0" skipped="0">
+                      <testcase name="one" classname="%s"/>
+                    </testsuite>
+                    """);
+            return 0;
+        });
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
+
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
+    }
+
+    @Test
+    void rootElementThatIsNotATestsuiteIsFailed() throws Exception {
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            writeReport(root, TestType.UNIT, A.testClass(), """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <project tests="5"/>
+                    """);
+            return 0;
+        });
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
+
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
+    }
+
+    @Test
+    void attributeLessReportCountsTestcaseElements() throws Exception {
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            writeReport(root, TestType.UNIT, A.testClass(), """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <testsuite name="%s">
+                      <testcase name="one" classname="%s"/>
+                    </testsuite>
+                    """);
+            return 0;
+        });
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
+
+        assertEquals(ExecutionState.DONE, results.get(0).state());
+    }
+
+    @Test
+    void countsLargerThanIntDoNotOverflow() throws Exception {
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            writeReport(root, TestType.UNIT, A.testClass(), """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <testsuite name="%s" tests="2147483648" failures="0" errors="0" skipped="0">
+                      <testcase name="one" classname="%s"/>
+                    </testsuite>
+                    """);
+            return 0;
+        });
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
+
+        assertEquals(ExecutionState.DONE, results.get(0).state());
+    }
+
+    @Test
+    void doctypeReportIsFailedAndExternalEntitiesAreNotResolved() throws Exception {
+        Path secret = root.resolve("secret.txt");
+        Files.writeString(secret, "secret");
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            writeRawReport(root, TestType.UNIT, A.testClass(), """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <!DOCTYPE testsuite [<!ENTITY xxe SYSTEM "%s">]>
+                    <testsuite name="%s" tests="1" failures="0" errors="0" skipped="0">
+                      <testcase name="one" classname="%s">&xxe;</testcase>
+                    </testsuite>
+                    """.formatted(secret.toUri(), A.testClass(), A.testClass()));
+            return 0;
+        });
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
+
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
+        assertTrue(results.get(0).failureMessage().contains("unreadable"));
+    }
+
+    @Test
+    void oversizedReportIsFailedWithoutParsingIt() throws Exception {
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            Path report = reportPath(root, TestType.UNIT, A.testClass());
+            Files.createDirectories(report.getParent());
+            byte[] valid = PASSING.formatted(A.testClass(), A.testClass(), A.testClass())
+                    .getBytes(StandardCharsets.UTF_8);
+            try (SeekableByteChannel channel = Files.newByteChannel(
+                    report,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING)) {
+                channel.write(ByteBuffer.wrap(valid));
+                // Trailing whitespace is legal XML: without the size cap this parses.
+                channel.position(MavenTestRunner.MAX_REPORT_BYTES);
+                channel.write(ByteBuffer.wrap(new byte[] {' '}));
+            }
+            return 0;
+        });
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
+
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
+        assertTrue(results.get(0).failureMessage().contains("unreadable"));
+    }
+
+    @Test
+    void purgeFailureIsFailLoudAndMavenIsNotStarted() throws Exception {
+        Path blocked = reportPath(root, TestType.UNIT, "blocked");
+        Files.createDirectories(blocked);
+        Files.writeString(blocked.resolve("keep.txt"), "keep");
+
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            throw new AssertionError("maven must not start when the purge failed");
+        });
+
+        assertThrows(IllegalStateException.class, () -> runner.run(task(TestType.UNIT, A)));
+        assertTrue(Files.isDirectory(blocked), "the un-purgeable entry must be left in place");
+    }
+
+    @Test
+    void moduleEscapingTheProjectRootIsRejectedBeforePurging() throws Exception {
+        Path outside = root.resolveSibling(root.getFileName() + "-victim");
+        Path reports = outside.resolve("target").resolve("surefire-reports");
+        Files.createDirectories(reports);
+        Path stale = reports.resolve("TEST-" + A.testClass() + ".xml");
+        Files.writeString(stale, PASSING.formatted(A.testClass(), A.testClass(), A.testClass()));
+        try {
+            MavenTestRunner runner = new MavenTestRunner(root, command -> {
+                throw new AssertionError("maven must not run for a rejected module");
+            });
+            TestIdentity escaping =
+                    new TestIdentity("../" + outside.getFileName(), A.testClass());
+
+            assertThrows(IllegalArgumentException.class,
+                    () -> runner.run(task(TestType.UNIT, escaping)));
+            assertTrue(Files.exists(stale),
+                    "reports outside the project root must never be purged");
+        } finally {
+            deleteRecursively(outside);
+        }
+    }
+
+    @Test
+    void absoluteModuleIsRejected() throws Exception {
+        MavenTestRunner runner = new MavenTestRunner(root, command -> 0);
+        TestIdentity absolute =
+                new TestIdentity(root.toAbsolutePath().toString(), A.testClass());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> runner.run(task(TestType.UNIT, absolute)));
+    }
+
+    @Test
+    void testClassThatEscapesTheReportDirectoryIsRejected() throws Exception {
+        Path secret = root.resolve("secret").resolve("pass.xml");
+        Files.createDirectories(secret.getParent());
+        Files.writeString(secret, PASSING.formatted("x", "x", "x"));
+
+        MavenTestRunner runner = new MavenTestRunner(root, command -> 0);
+        TestIdentity escaping = new TestIdentity(MODULE, "x/../../../../secret/pass");
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, escaping));
+
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
+        assertTrue(results.get(0).failureMessage().contains("invalid test class"));
     }
 }
