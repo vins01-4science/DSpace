@@ -1,0 +1,383 @@
+package org.dspace.testgraph.scheduler;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Tests for {@link ExecuteCommand}: plan consumption, all-groups execution,
+ * exit codes, deterministic result rows, metrics aggregation and fail-closed
+ * input handling. A {@link FakeTestRunner} stands in for Maven.
+ */
+class ExecuteCommandTest {
+
+    private static final String INDEX_VERSION =
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /** Two waves, deliberately not in identity order (webapp first, api second). */
+    private static final String PLAN_JSON = """
+            {
+              "schemaVersion": "1.0",
+              "commit": "abc123",
+              "baseSha": null,
+              "indexVersion": "%s",
+              "strategy": "SINGLE_PASS",
+              "confidence": "HIGH",
+              "fallbackReason": "NONE",
+              "waves": [
+                { "id": 1, "type": "SINGLE_PASS", "tests": [
+                  { "module": "dspace-server-webapp", "testClass": "org.dspace.app.rest.ItemRestIT",
+                    "testType": "INTEGRATION", "impactReason": "TRANSITIVE_DEPENDENCY",
+                    "confidence": "MEDIUM", "estimatedDurationMs": 20 } ] },
+                { "id": 2, "type": "SINGLE_PASS", "tests": [
+                  { "module": "dspace-api", "testClass": "org.dspace.a.ATest",
+                    "testType": "UNIT", "impactReason": "DIRECT_CHANGE",
+                    "confidence": "HIGH", "estimatedDurationMs": 10 } ] }
+              ]
+            }
+            """.formatted(INDEX_VERSION);
+
+    private static final String EMPTY_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE","waves":[]}
+            """.formatted(INDEX_VERSION);
+
+    @TempDir
+    Path tmp;
+
+    private record Cli(int rc, String out, String err) {
+    }
+
+    private Cli run(TestRunner runner, String... args) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int rc;
+        try (PrintStream o = new PrintStream(out, true, StandardCharsets.UTF_8);
+                PrintStream e = new PrintStream(err, true, StandardCharsets.UTF_8)) {
+            rc = new ExecuteCommand(runner).run(args, o, e);
+        }
+        return new Cli(rc, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
+    }
+
+    private Path write(String name, String content) throws IOException {
+        Path file = tmp.resolve(name);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, content);
+        return file;
+    }
+
+    private String[] args(Path plan, Path results, Path metrics) {
+        return new String[] {
+            "--plan", plan.toString(),
+            "--results", results.toString(),
+            "--metrics", metrics.toString()
+        };
+    }
+
+    @Test
+    void executesEveryWaveAndWritesDeterministicResultsAndMetrics() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("execution-results.json");
+        Path metrics = tmp.resolve("execution-metrics.json");
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.behavior = task -> task.identities().stream()
+                .map(identity -> TestExecutionResult.done(
+                        identity, identity.testClass().contains("ATest") ? 10L : 20L))
+                .toList();
+
+        Cli cli = run(runner, args(plan, results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertEquals(2, runner.tasks.size(), "one task per wave/group");
+        List<ExecuteCommand.ExecutionResultRow> rows =
+                ExecuteCommand.parseResults(Files.readString(results));
+        assertEquals(
+                List.of("dspace-api", "dspace-server-webapp"),
+                rows.stream().map(ExecuteCommand.ExecutionResultRow::module).toList());
+        assertTrue(rows.stream().allMatch(row -> row.state() == ExecutionState.DONE));
+
+        MetricsReport report = MetricsReport.fromJson(Files.readString(metrics));
+        assertEquals(2, report.totalTests(), "universe defaults to the plan selection");
+        assertEquals(2, report.selectedTests());
+        assertEquals(2, report.executedTests());
+        assertEquals(0, report.skippedTests());
+        assertEquals(30L, report.executionDuration());
+        assertEquals(15.0, report.averageTestDuration(), 1e-9);
+        assertEquals(1.0, report.mappingCoverage(), 1e-9);
+        assertEquals(100.0, report.selectionPercentage(), 1e-9);
+        assertEquals(0.0, report.precision(), 1e-9, "no ground truth -> not evaluated");
+        assertEquals(0.0, report.recall(), 1e-9);
+        assertEquals(0.0, report.regressionEscapeRate(), 1e-9);
+    }
+
+    @Test
+    void resultsAreSortedByIdentityAndByteIdenticalAcrossRuns() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path firstResults = tmp.resolve("first-results.json");
+        Path firstMetrics = tmp.resolve("first-metrics.json");
+        Path secondResults = tmp.resolve("second-results.json");
+        Path secondMetrics = tmp.resolve("second-metrics.json");
+        FakeTestRunner runner = new FakeTestRunner();
+
+        assertEquals(0, run(runner, args(plan, firstResults, firstMetrics)).rc());
+        assertEquals(0, run(runner, args(plan, secondResults, secondMetrics)).rc());
+
+        String json = Files.readString(firstResults);
+        assertEquals(json, Files.readString(secondResults));
+        assertEquals(Files.readString(firstMetrics), Files.readString(secondMetrics));
+        List<ExecuteCommand.ExecutionResultRow> rows = ExecuteCommand.parseResults(json);
+        assertEquals(
+                List.of(
+                        new TestIdentity("dspace-api", "org.dspace.a.ATest"),
+                        new TestIdentity("dspace-server-webapp", "org.dspace.app.rest.ItemRestIT")),
+                rows.stream()
+                        .map(row -> new TestIdentity(row.module(), row.testClass()))
+                        .toList());
+    }
+
+    @Test
+    void allGroupsExecuteBeforeExitingWhenOneFails() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.behavior = task -> task.identities().stream()
+                .map(identity -> identity.testClass().contains("ATest")
+                        ? TestExecutionResult.failed(identity, 7, 42L, "assertion failed")
+                        : TestExecutionResult.done(identity, 5L))
+                .toList();
+
+        Cli cli = run(runner, args(plan, results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_EXECUTION_FAILED, cli.rc(), cli.err());
+        assertEquals(2, runner.tasks.size(), "the later wave still ran after the failure");
+        List<ExecuteCommand.ExecutionResultRow> rows =
+                ExecuteCommand.parseResults(Files.readString(results));
+        assertEquals(2, rows.size());
+        ExecuteCommand.ExecutionResultRow failed = rows.get(0);
+        assertEquals(ExecutionState.FAILED, failed.state());
+        assertEquals(7, failed.exitCode());
+        assertEquals(42L, failed.durationMs());
+        assertEquals("assertion failed", failed.failureMessage());
+        assertEquals(2, MetricsReport.fromJson(Files.readString(metrics)).executedTests());
+    }
+
+    @Test
+    void runnerExceptionIsAFailureNotAGreenResult() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.behavior = task -> {
+            throw new IllegalStateException("maven exploded");
+        };
+
+        Cli cli = run(runner, args(plan, results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_EXECUTION_FAILED, cli.rc(), cli.err());
+        List<ExecuteCommand.ExecutionResultRow> rows =
+                ExecuteCommand.parseResults(Files.readString(results));
+        assertEquals(2, rows.size());
+        assertTrue(rows.stream().allMatch(row -> row.state() == ExecutionState.FAILED));
+        assertTrue(rows.stream().allMatch(row -> row.exitCode() == TestExecutionResult.NO_EXIT_CODE));
+        assertTrue(rows.stream().allMatch(row -> row.failureMessage().contains("maven exploded")));
+        assertEquals(0, MetricsReport.fromJson(Files.readString(metrics)).skippedTests());
+    }
+
+    @Test
+    void skippedIdentityIsNotGreen() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.behavior = task -> task.identities().stream()
+                .map(identity -> identity.testClass().contains("ATest")
+                        ? TestExecutionResult.skipped(identity, 0L)
+                        : TestExecutionResult.done(identity, 1L))
+                .toList();
+
+        Cli cli = run(runner, args(plan, results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_EXECUTION_FAILED, cli.rc(),
+                "only an all-DONE run is green");
+        assertEquals(1, MetricsReport.fromJson(Files.readString(metrics)).skippedTests());
+    }
+
+    @Test
+    void emptyPlanExecutesNothingAndExitsZero() throws IOException {
+        Path plan = write("plan.json", EMPTY_PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        FakeTestRunner runner = new FakeTestRunner();
+
+        Cli cli = run(runner, args(plan, results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertTrue(runner.tasks.isEmpty());
+        assertEquals(List.of(), ExecuteCommand.parseResults(Files.readString(results)));
+        MetricsReport report = MetricsReport.fromJson(Files.readString(metrics));
+        assertEquals(0, report.totalTests());
+        assertEquals(0, report.selectedTests());
+        assertEquals(0.0, report.selectionPercentage(), 1e-9);
+    }
+
+    @Test
+    void unreadablePlanReturnsInvalidInput() throws IOException {
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+
+        Cli cli = run(new FakeTestRunner(), args(tmp.resolve("absent.json"), results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, cli.rc());
+        assertTrue(cli.err().contains("ExecuteCommand"), cli.err());
+        assertFalse(Files.exists(results));
+        assertFalse(Files.exists(metrics));
+    }
+
+    @Test
+    void malformedPlanJsonReturnsInvalidInput() throws IOException {
+        Path plan = write("plan.json", "{not json");
+
+        Cli cli = run(new FakeTestRunner(), args(plan, tmp.resolve("r.json"), tmp.resolve("m.json")));
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, cli.rc());
+        assertTrue(cli.err().contains("ExecuteCommand"), cli.err());
+    }
+
+    @Test
+    void planRejectedByTheValidatorReturnsInvalidInput() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON.replace(INDEX_VERSION, "banana"));
+
+        Cli cli = run(new FakeTestRunner(), args(plan, tmp.resolve("r.json"), tmp.resolve("m.json")));
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, cli.rc());
+        assertTrue(cli.err().contains("indexVersion"), cli.err());
+    }
+
+    @Test
+    void duplicateIdentityAcrossWavesReturnsInvalidInput() throws IOException {
+        Path plan = write("plan.json", """
+                {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+                 "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+                 "waves":[
+                   {"id":1,"type":"SINGLE_PASS","tests":[
+                     {"module":"dspace-api","testClass":"org.dspace.DupTest",
+                      "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]},
+                   {"id":2,"type":"SINGLE_PASS","tests":[
+                     {"module":"dspace-api","testClass":"org.dspace.DupTest",
+                      "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+                """.formatted(INDEX_VERSION));
+
+        Cli cli = run(new FakeTestRunner(), args(plan, tmp.resolve("r.json"), tmp.resolve("m.json")));
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, cli.rc());
+        assertTrue(cli.err().contains("Duplicate"), cli.err());
+    }
+
+    @Test
+    void writeFailureReturnsInvalidInput() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path metrics = tmp.resolve("metrics.json");
+
+        Cli cli = run(
+                new FakeTestRunner(),
+                args(plan, tmp.resolve("absent-dir/results.json"), metrics));
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, cli.rc());
+        assertTrue(cli.err().contains("ExecuteCommand"), cli.err());
+        assertFalse(Files.exists(metrics));
+    }
+
+    @Test
+    void groundTruthAndUniverseOptionsFeedTheMetrics() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+
+        Cli cli = run(
+                new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "10",
+                "--ground-truth", "8,2,1");
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        MetricsReport report = MetricsReport.fromJson(Files.readString(metrics));
+        assertEquals(10, report.totalTests());
+        assertEquals(20.0, report.selectionPercentage(), 1e-9);
+        assertEquals(0.8, report.precision(), 1e-9);
+        assertEquals(8.0 / 9.0, report.recall(), 1e-9);
+        assertEquals(1.0 / 9.0, report.regressionEscapeRate(), 1e-9);
+    }
+
+    @Test
+    void invalidOptionsReturnInvalidInput() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path out = tmp.resolve("o.json");
+        String[] valid = args(plan, out, out);
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, run(new FakeTestRunner(), "--nope").rc());
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, run(new FakeTestRunner(), "--plan").rc());
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, run(new FakeTestRunner()).rc());
+        assertEquals(
+                ExecuteCommand.EXIT_INVALID_INPUT,
+                run(new FakeTestRunner(), valid[0], valid[1], valid[2], valid[3],
+                        valid[4], valid[5], "--universe", "nope").rc());
+        assertEquals(
+                ExecuteCommand.EXIT_INVALID_INPUT,
+                run(new FakeTestRunner(), valid[0], valid[1], valid[2], valid[3],
+                        valid[4], valid[5], "--ground-truth", "1,2").rc());
+        assertEquals(
+                ExecuteCommand.EXIT_INVALID_INPUT,
+                run(new FakeTestRunner(), valid[0], valid[1], valid[2], valid[3],
+                        valid[4], valid[5], "--repo-root", tmp.resolve("absent-dir").toString()).rc());
+    }
+
+    @Test
+    void helpReturnsZeroAndPrintsUsage() {
+        Cli cli = run(new FakeTestRunner(), "--help");
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc());
+        assertTrue(cli.out().contains("ExecuteCommand"), cli.out());
+        assertFalse(cli.out().isBlank());
+    }
+
+    @Test
+    void repoRootIsPassedToTheRunnerFactory() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path repoRoot = tmp.resolve("repo");
+        Files.createDirectories(repoRoot);
+        FakeTestRunner runner = new FakeTestRunner();
+        AtomicReference<Path> captured = new AtomicReference<>();
+        ExecuteCommand command = new ExecuteCommand((Function<Path, TestRunner>) root -> {
+            captured.set(root);
+            return runner;
+        });
+
+        int rc = command.run(
+                new String[] {
+                    "--plan", plan.toString(),
+                    "--results", tmp.resolve("r.json").toString(),
+                    "--metrics", tmp.resolve("m.json").toString(),
+                    "--repo-root", repoRoot.toString()
+                },
+                new PrintStream(new ByteArrayOutputStream()),
+                new PrintStream(new ByteArrayOutputStream()));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, rc);
+        assertEquals(repoRoot.toAbsolutePath().normalize(), captured.get());
+    }
+}
