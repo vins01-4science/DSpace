@@ -3,8 +3,15 @@
 # compute the tests that must be re-run, split into unit vs integration tests.
 #
 # Output (written to --out <dir>, default target/test-graph/affected):
-#   ut.csv      comma-separated simple UT class names
-#   it.csv      comma-separated simple IT class names
+#   ut.csv      comma-separated simple UT class names (backward compatible)
+#   it.csv      comma-separated simple IT class names (backward compatible)
+#   ut-fqcn.csv comma-separated fully-qualified UT class names
+#   it-fqcn.csv comma-separated fully-qualified IT class names
+#
+# The FQCN files exist because the per-class report assertion downstream matches
+# TEST-<fqcn>.xml: a simple name can be satisfied by a same-named class from
+# another module. UT/IT classification always uses the simple name (IT*, *IT,
+# *ITCase -> IT), so the two pairs stay consistent.
 #
 # Usage:
 #   tools/test-graph/affected.sh --db <index.sqlite> --base <sha> [--head <sha>] [--out <dir>]
@@ -40,16 +47,25 @@ fi
 
 TG="$REPO/tools/test-graph/run.sh"
 mkdir -p "$OUT_DIR"
+# One marker per run: every lookup that cannot trust the index APPENDS its
+# reason here, and the workflow consumes the file to force the full reactor.
+rm -f "$OUT_DIR/force_full"
 
 # The three-dot diff below already diffs from the merge-base, so a PR whose base
 # branch advanced after the fork point (a normal stale PR) is handled correctly.
 # Only unrelated histories are an error; a moved base tip is a loud warning, not
 # a hard failure (failing here turned every stale PR red — round-2 finding).
-MB="$(git merge-base "$BASE" "$HEAD" 2>/dev/null)" || {
+# Resolve the base first: comparing the merge-base with the raw ref made a
+# symbolic base (HEAD~1) look like a moved tip.
+BASE_SHA="$(git rev-parse --verify --quiet "$BASE^{commit}")" || {
+  echo "!! --base $BASE does not resolve to a commit" >&2
+  exit 1
+}
+MB="$(git merge-base "$BASE_SHA" "$HEAD" 2>/dev/null)" || {
   echo "!! --base $BASE and --head $HEAD have no common ancestor — refusing to diff" >&2
   exit 1
 }
-if [ "$MB" != "$BASE" ]; then
+if [ "$MB" != "$BASE_SHA" ]; then
   echo "!! note: --base $BASE is not an ancestor of --head $HEAD (baseline tip moved); diffing from merge-base $MB" >&2
 fi
 # --no-renames: a rename emits BOTH the deleted old path and the added new path,
@@ -94,12 +110,29 @@ impacted_for() { # args... -> feed stdout into the caller's read loop
   # S9: a tool that exits non-zero WITHOUT writing to stderr must not be treated as an
   # empty affected set. Record the failure IN $ERR_LOG — file-based, so it survives the
   # caller's process-substitution subshell — and let the guard after the loops fail loud.
-  local rc=0
-  "$TG" "$@" 2>>"$ERR_LOG" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    echo "!! $TG $* FAILED (exit $rc)" >>"$ERR_LOG"
-    echo "!! $TG $* FAILED (exit $rc, see $ERR_LOG)" >&2
+  # Exit 3 means "index format unsupported", not "tool crashed": the set cannot be
+  # trusted, so append a force_full reason (also file-based) and keep going. Its stderr
+  # is routed to the marker, never to $ERR_LOG, or the guard below would turn it into a
+  # hard failure. Any other non-zero code stays a hard error through $ERR_LOG.
+  local rc=0 errf="$OUT_DIR/.lookup.err"
+  "$TG" "$@" 2>"$errf" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    {
+      echo "index lookup unusable: $TG $* (exit 3, unsupported index format)"
+      sed -n '1,5p' "$errf"
+    } >>"$OUT_DIR/force_full"
+    echo "!! $TG $* exited 3 (unsupported index format) -> forcing full reactor" >&2
+  else
+    # Deliberately unchanged: ANY stderr from a lookup, even one that exits 0,
+    # means the tool is unhappy and the affected set may be incomplete, so it
+    # stays a hard error. Only exit 3 above is exempt (it has its own marker).
+    cat "$errf" >>"$ERR_LOG"
+    if [ "$rc" -ne 0 ]; then
+      echo "!! $TG $* FAILED (exit $rc)" >>"$ERR_LOG"
+      echo "!! $TG $* FAILED (exit $rc, see $ERR_LOG)" >&2
+    fi
   fi
+  rm -f "$errf"
 }
 
 BAD_LINES=0
@@ -168,14 +201,23 @@ fi
 #     site is genuinely unresolvable, so it leaves a `force_full` marker.
 # An index built before reflection_sites existed (exit 3) also forces the full
 # reactor. Uses a SEPARATE stderr file so the rc=3 diagnostic does not trip ERR_LOG.
-rm -f "$OUT_DIR/force_full"
+# force_full is NOT cleared here: earlier exit-3 lookups may already have appended
+# their reason, and this block only ever adds to the marker.
 if [ -f "$DB" ] && [ "${#CHANGED_CLASSES[@]}" -gt 0 ]; then
   REF_ERR="$OUT_DIR/reflection.err"; : > "$REF_ERR"
   REF_RC=0
   printf '%s\n' "${CHANGED_CLASSES[@]}" \
     | "$TG" reflection-resolve --db "$DB" >"$OUT_DIR/reflection_plan.txt" 2>"$REF_ERR" || REF_RC=$?
   if [ "$REF_RC" -eq 3 ]; then
-    echo "reflection safety net: baseline index predates reflection_sites -> forcing full reactor" > "$OUT_DIR/force_full"
+    # Exit 3 has two meanings: unsupported index format, or a missing
+    # reflection model. The tool's first stderr line tells them apart; keep it
+    # in the marker instead of always blaming the reflection model.
+    REF_CAUSE="$(sed -n '1p' "$REF_ERR")"
+    case "$REF_CAUSE" in
+      *format_version*) REF_WHY="baseline index format is unsupported" ;;
+      *)                REF_WHY="baseline index predates reflection_sites" ;;
+    esac
+    echo "reflection safety net: $REF_WHY (${REF_CAUSE:-exit 3}) -> forcing full reactor" >> "$OUT_DIR/force_full"
   elif [ "$REF_RC" -ne 0 ]; then
     echo "!! reflection-resolve failed (rc=$REF_RC):" >&2
     sed -n '1,10p' "$REF_ERR" >&2
@@ -184,7 +226,7 @@ if [ -f "$DB" ] && [ "${#CHANGED_CLASSES[@]}" -gt 0 ]; then
     {
       echo "reflection safety net: changed class owns an unresolvable reflection site"
       grep $'^dynamic\t' "$OUT_DIR/reflection_plan.txt"
-    } > "$OUT_DIR/force_full"
+    } >> "$OUT_DIR/force_full"
   else
     # Resolved reverse edges: run the tests of the callers that name the changed target.
     while IFS=$'\t' read -r verb cls; do
@@ -219,22 +261,53 @@ if [ "$BAD_LINES" -ne 0 ]; then
   echo "!! test-graph tool emitted non-test output — affected set is not trustworthy" >&2
   exit 1
 fi
+# An empty affected set is only allowed when the index was trustworthy. When any
+# lookup exited 3 the selection above may be empty by construction, so surface the
+# force_full marker (written by the workflow consumer) instead of a silent empty set.
+if [ -s "$OUT_DIR/force_full" ]; then
+  echo "!! forcing full reactor; reasons in $OUT_DIR/force_full:" >&2
+  sed -n '1,5p' "$OUT_DIR/force_full" >&2
+fi
 
 UT=()
 IT=()
-add_class() { # $1 = FQCN or Class.method; classify by simple class name
-  local simple="${1##*.}"
-  if is_it_class "$simple"; then IT+=("$simple"); else UT+=("$simple"); fi
+UT_FQCN=()
+IT_FQCN=()
+# add_class <FQCN>: record one class in BOTH the simple-name and the FQCN
+# sets, classified by its simple name (IT*, *IT, *ITCase -> IT). It never
+# strips a segment: each caller decides whether its input is Class.method or
+# a bare FQCN, so a class name can never be mistaken for a method.
+add_class() {
+  local fqcn="$1" simple="${1##*.}"
+  if is_it_class "$simple"; then
+    IT+=("$simple"); IT_FQCN+=("$fqcn")
+  else
+    UT+=("$simple"); UT_FQCN+=("$fqcn")
+  fi
 }
-# Tool output is Class.method -> drop the method. Changed test files are bare
-# FQCNs -> use as-is (the two are disjoint by construction; sort -u dedupes).
-for t in "${!ALL[@]}";      do add_class "${t%.*}"; done
+# add_lookup_line <token>: test-graph lookup output. Its contract is
+# Class.method, so exactly the method segment is stripped. A token whose last
+# segment does not start lowercase (a bare class or a nested class) violates
+# that contract: keep it whole, because stripping it would reduce the class to
+# its package and the test would silently never run (F3). Ambiguity is
+# resolved toward keeping the token, never toward losing a test.
+add_lookup_line() {
+  local t="$1"
+  if [[ "${t##*.}" =~ ^[a-z] ]]; then add_class "${t%.*}"; else add_class "$t"; fi
+}
+# Changed test files are bare FQCNs and must NEVER be stripped (F3): they go
+# through add_class directly, not through add_lookup_line.
+for t in "${!ALL[@]}";      do add_lookup_line "$t"; done
 for c in "${!TESTFILE[@]}"; do add_class "$c";       done
 
 : > "$OUT_DIR/ut.csv"
 : > "$OUT_DIR/it.csv"
-if ((${#UT[@]}));  then printf '%s\n' "${UT[@]}"  | sort -u | paste -sd, - > "$OUT_DIR/ut.csv";  fi
-if ((${#IT[@]}));  then printf '%s\n' "${IT[@]}"  | sort -u | paste -sd, - > "$OUT_DIR/it.csv";  fi
+: > "$OUT_DIR/ut-fqcn.csv"
+: > "$OUT_DIR/it-fqcn.csv"
+if ((${#UT[@]}));      then printf '%s\n' "${UT[@]}"      | sort -u | paste -sd, - > "$OUT_DIR/ut.csv";      fi
+if ((${#IT[@]}));      then printf '%s\n' "${IT[@]}"      | sort -u | paste -sd, - > "$OUT_DIR/it.csv";      fi
+if ((${#UT_FQCN[@]})); then printf '%s\n' "${UT_FQCN[@]}" | sort -u | paste -sd, - > "$OUT_DIR/ut-fqcn.csv"; fi
+if ((${#IT_FQCN[@]})); then printf '%s\n' "${IT_FQCN[@]}" | sort -u | paste -sd, - > "$OUT_DIR/it-fqcn.csv"; fi
 
 echo "affected: ${#ALL[@]} tests (UT=$(< "$OUT_DIR/ut.csv" tr ',' '\n' | grep -c .) IT=$(< "$OUT_DIR/it.csv" tr ',' '\n' | grep -c .))"
 echo "  UT_CSV : $(cat "$OUT_DIR/ut.csv")"

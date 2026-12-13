@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -52,6 +53,7 @@ import org.jacoco.core.data.ExecutionData;
 import org.jacoco.core.data.ExecutionDataStore;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.AnnotationVisitor;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.FieldVisitor;
 import org.objectweb.asm.MethodVisitor;
@@ -76,6 +78,32 @@ import org.objectweb.asm.ConstantDynamic;
  */
 public class TestGraph {
 
+    /**
+     * On-disk index format, stored as {@code meta.format_version} and mirrored in
+     * {@code PRAGMA user_version}. Bump it whenever the logical schema or the
+     * meaning of a table changes: readers reject anything else with exit code 3
+     * so callers can force the full reactor instead of trusting a stale index.
+     */
+    private static final int FORMAT_VERSION = 1;
+
+    /** Provenance values written to {@code meta.source_commit}. */
+    private static final String SOURCE_UNKNOWN = "unknown";
+    private static final String SOURCE_MIXED = "mixed";
+
+    /**
+     * Fallback namespace of this project's classes when no source tree is
+     * visible. Cross-module references are kept for every discovered project
+     * package (see {@link #projectPackages(Path)}), so impact is not truncated
+     * to the module being indexed (SPEC 2 objective 2).
+     */
+    private static final String PROJECT_PACKAGE = "org.dspace.";
+
+    /** Tables that make up the logical content hashed into {@code meta.content_hash}. */
+    private static final String[] HASHED_TABLES = {
+        "class_refs", "cov_test", "cov_class", "cov_data", "property_refs", "bean_refs",
+        "config_keys", "bean_decls", "property_impact", "config_consumers", "reflection_sites"
+    };
+
     // ---------------------------------------------------------------- static
 
     private static void staticCmd(Map<String, String> opts) throws IOException {
@@ -90,9 +118,10 @@ public class TestGraph {
         collectClasses(classes, allClasses);
         collectClasses(testClasses, allClasses);
 
+        Set<String> projectPrefixes = projectPackages(module);
         Set<String> edges = new HashSet<>();
-        extractRefs(classes, allClasses, edges);
-        extractRefs(testClasses, allClasses, edges);
+        extractRefs(classes, allClasses, edges, projectPrefixes);
+        extractRefs(testClasses, allClasses, edges, projectPrefixes);
 
         StringBuilder sb = new StringBuilder();
         for (String e : new TreeSet<>(edges)) {
@@ -101,6 +130,41 @@ public class TestGraph {
         Files.writeString(out, sb.toString());
         System.out.println("static: " + allClasses.size() + " classes, "
                 + edges.size() + " edges -> " + out);
+    }
+
+    /**
+     * Package prefixes of this repository's own sources. A module is indexed
+     * with only its own compiled classes, so a cross-module target can be told
+     * apart from a third-party one only by looking at the reactor: every
+     * sibling directory with a {@code pom.xml} contributes the packages of its
+     * Java sources (dspace-sword, for instance, owns {@code org.purl.sword}).
+     * Falls back to {@link #PROJECT_PACKAGE} when no source tree is visible, so
+     * the filter never becomes narrower than before.
+     */
+    private static Set<String> projectPackages(Path module) {
+        Set<String> prefixes = new TreeSet<>();
+        prefixes.add(PROJECT_PACKAGE);
+        Path root = module.toAbsolutePath().normalize().getParent();
+        if (root == null) return prefixes;
+        try (var modules = Files.list(root)) {
+            for (Path m : modules.toList()) {
+                if (!Files.isRegularFile(m.resolve("pom.xml"))) continue;
+                for (String rel : new String[]{"src/main/java", "src/test/java"}) {
+                    Path src = m.resolve(rel);
+                    if (!Files.isDirectory(src)) continue;
+                    try (var files = Files.walk(src)) {
+                        files.filter(p -> p.toString().endsWith(".java")).forEach(p -> {
+                            String pkg = src.relativize(p.getParent()).toString()
+                                    .replace(File.separatorChar, '.');
+                            if (!pkg.isEmpty()) prefixes.add(pkg + ".");
+                        });
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+            // unreadable reactor: the org.dspace. fallback still applies
+        }
+        return prefixes;
     }
 
     private static void collectClasses(Path root, Set<String> out) throws IOException {
@@ -114,7 +178,8 @@ public class TestGraph {
         }
     }
 
-    private static void extractRefs(Path root, Set<String> allClasses, Set<String> edges) throws IOException {
+    private static void extractRefs(Path root, Set<String> allClasses, Set<String> edges,
+                                    Set<String> projectPrefixes) throws IOException {
         if (!Files.exists(root)) return;
         try (var stream = Files.walk(root)) {
             for (Path p : stream.filter(f -> f.toString().endsWith(".class")).toList()) {
@@ -126,7 +191,12 @@ public class TestGraph {
                     String to = r.to;
                     int d = to.indexOf('$');
                     to = d >= 0 ? to.substring(0, d) : to;
-                    if (allClasses.contains(to) && !to.equals(from)) {
+                    // Keep project targets even when they are compiled in
+                    // another module: `aggregate` unions class_refs, so the
+                    // reverse closure can cross module boundaries. Third-party
+                    // and JDK types stay out of the graph.
+                    if (!to.equals(from)
+                            && (allClasses.contains(to) || isProjectClass(to, projectPrefixes))) {
                         edges.add(from + "\t" + to + "\t" + r.kind);
                     }
                 }
@@ -148,6 +218,14 @@ public class TestGraph {
                             refs.add(new Ref(internalToFqcn(itf), "implements"));
                         }
                     }
+                }
+
+                @Override
+                public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+                    // Class-level annotations: the type itself is a reference and
+                    // its attributes can name classes (@Import(Foo.class)).
+                    addDescTypes(descriptor, refs);
+                    return new AnnotationCollector(null, descriptor, refs, null);
                 }
 
                 @Override
@@ -222,7 +300,13 @@ public class TestGraph {
                         @Override
                         public org.objectweb.asm.AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
                             addDescTypes(descriptor, refs);
-                            return null;
+                            // Attributes are visited for every method-level
+                            // annotation, not only @DynamicPropertySource: a
+                            // class literal there is a real compile-time
+                            // dependency, and over-selection is safe. The
+                            // @DynamicPropertySource wildcard property row is
+                            // emitted by `config`, where property semantics live.
+                            return new AnnotationCollector(null, descriptor, refs, null);
                         }
                     };
                 }
@@ -238,7 +322,10 @@ public class TestGraph {
         try {
             Type t = Type.getType(desc);
             if (t.getSort() == Type.ARRAY) t = t.getElementType();
-            if (t.getSort() == Type.OBJECT) refs.add(new Ref(t.getInternalName(), "uses"));
+            // getClassName() is the dotted FQCN: internal names (a/b/C) never
+            // matched a class in the graph, so descriptor-only references
+            // (field types, parameters, return types) were silently lost.
+            if (t.getSort() == Type.OBJECT) refs.add(new Ref(t.getClassName(), "uses"));
         } catch (Exception ignored) {
             // ignore
         }
@@ -257,7 +344,7 @@ public class TestGraph {
     private static void addType(Type t, List<Ref> refs) {
         if (t == null) return;
         if (t.getSort() == Type.ARRAY) t = t.getElementType();
-        if (t.getSort() == Type.OBJECT) refs.add(new Ref(t.getInternalName(), "uses"));
+        if (t.getSort() == Type.OBJECT) refs.add(new Ref(t.getClassName(), "uses"));
     }
 
     /**
@@ -288,6 +375,197 @@ public class TestGraph {
         } catch (Exception ignored) {
             // ignore malformed constants
         }
+    }
+
+    // ------------------------------------------------- spring annotations
+
+    /** Annotation descriptors whose attributes carry Spring test semantics. */
+    private static final String A_CONTEXT_CONFIG =
+            "Lorg/springframework/test/context/ContextConfiguration;";
+    private static final String A_ACTIVE_PROFILES =
+            "Lorg/springframework/test/context/ActiveProfiles;";
+    private static final String A_TEST_PROPERTY_SOURCE =
+            "Lorg/springframework/test/context/TestPropertySource;";
+    private static final String A_DYNAMIC_PROPERTY_SOURCE =
+            "Lorg/springframework/test/context/DynamicPropertySource;";
+
+    /**
+     * Annotation-derived facts for one class: rows for {@code property_refs}
+     * ("from\tkey\tkind") and {@code config_consumers} ("file\tclass").
+     * Tab-joined strings keep repeated array elements (two profiles, two
+     * locations) collapsed before they reach the index.
+     */
+    private static final class AnnotationFacts {
+        final Set<String> propertyRows = new TreeSet<>();
+        final Set<String> configRows = new TreeSet<>();
+    }
+
+    /**
+     * Visits an annotation and every nested value. Class literals become
+     * "annotation" class references; the Spring test annotations contribute
+     * the property keys and config files the annotated class consumes. Arrays,
+     * nested annotations and enum values are visited without being interpreted
+     * unless they are known, so an unknown annotation can never abort
+     * extraction.
+     */
+    private static final class AnnotationCollector extends AnnotationVisitor {
+        private final String owner;
+        private final String annotation;
+        private final List<Ref> refs;
+        private final AnnotationFacts facts;
+        private final String arrayName;
+
+        AnnotationCollector(String owner, String annotation, List<Ref> refs, AnnotationFacts facts) {
+            this(owner, annotation, refs, facts, null);
+        }
+
+        private AnnotationCollector(String owner, String annotation, List<Ref> refs,
+                                    AnnotationFacts facts, String arrayName) {
+            super(Opcodes.ASM9);
+            this.owner = owner;
+            this.annotation = annotation;
+            this.refs = refs;
+            this.facts = facts;
+            this.arrayName = arrayName;
+        }
+
+        @Override
+        public void visit(String name, Object value) {
+            // Array elements arrive with a null name: the array visitor knows
+            // which attribute they belong to.
+            if (name == null) name = arrayName;
+            if (value != null && value.getClass().isArray()) {
+                int n = java.lang.reflect.Array.getLength(value);
+                for (int i = 0; i < n; i++) {
+                    visit(name, java.lang.reflect.Array.get(value, i));
+                }
+                return;
+            }
+            if (value instanceof Type t) {
+                addClass(t);
+            } else if (value instanceof String s) {
+                visitString(name, s);
+            }
+        }
+
+        @Override
+        public void visitEnum(String name, String descriptor, String value) {
+            addClassDescriptor(descriptor);
+        }
+
+        @Override
+        public AnnotationVisitor visitAnnotation(String name, String descriptor) {
+            addClassDescriptor(descriptor);
+            return new AnnotationCollector(owner, descriptor, refs, facts);
+        }
+
+        @Override
+        public AnnotationVisitor visitArray(String name) {
+            return new AnnotationCollector(owner, annotation, refs, facts, name);
+        }
+
+        private void addClassDescriptor(String descriptor) {
+            // ASM can hand a visitor a null descriptor for a malformed
+            // attribute; Type.getType(null) throws instead of returning null.
+            if (descriptor != null) addClass(Type.getType(descriptor));
+        }
+
+        private void addClass(Type t) {
+            if (refs == null || t == null) return;
+            if (t.getSort() == Type.ARRAY) t = t.getElementType();
+            if (t.getSort() == Type.OBJECT) refs.add(new Ref(t.getClassName(), "annotation"));
+        }
+
+        private void visitString(String name, String value) {
+            if (facts == null || name == null) return;
+            if (A_ACTIVE_PROFILES.equals(annotation)) {
+                if ("value".equals(name) || "profiles".equals(name)) {
+                    facts.propertyRows.add(owner + "\tspring.profiles.active\tannotation");
+                }
+            } else if (A_TEST_PROPERTY_SOURCE.equals(annotation)) {
+                if ("properties".equals(name)) {
+                    // Spring splits at the first '=' and treats a bare token as
+                    // a key with an empty value: "flag" still registers `flag`.
+                    int eq = value.indexOf('=');
+                    String key = (eq >= 0 ? value.substring(0, eq) : value).trim();
+                    if (!key.isEmpty()) facts.propertyRows.add(owner + "\t" + key + "\tannotation");
+                } else if ("locations".equals(name) || "value".equals(name)) {
+                    addConfigLocation(value);
+                }
+            } else if (A_CONTEXT_CONFIG.equals(annotation)) {
+                if ("locations".equals(name) || "value".equals(name)) addConfigLocation(value);
+            }
+        }
+
+        private void addConfigLocation(String raw) {
+            String path = normalizeConfigLocation(raw);
+            if (!path.isEmpty()) facts.configRows.add(path + "\t" + owner);
+        }
+    }
+
+    /**
+     * Normalizes a Spring resource location to the form compared by
+     * {@code impacted --configfile}: schemes are stripped and a top-level
+     * classpath resource keeps a leading separator, so the basename match
+     * ({@code %/<basename>}) hits even for {@code classpath:test.properties}.
+     */
+    private static String normalizeConfigLocation(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        for (String scheme : new String[]{"classpath*:", "classpath:", "file:"}) {
+            if (s.startsWith(scheme)) {
+                s = s.substring(scheme.length());
+                break;
+            }
+        }
+        s = s.replace('\\', '/');
+        try {
+            s = Paths.get(s).normalize().toString().replace('\\', '/');
+        } catch (Exception ignored) {
+            // keep the raw string: an unparsable location is still a hint
+        }
+        if (s.isEmpty()) return "";
+        if (!s.startsWith("/") && s.indexOf('/') < 0) s = "/" + s;
+        return s;
+    }
+
+    /**
+     * Collects annotation-derived property/config rows from one compiled
+     * class. {@code owner} is the top-level FQCN: the graph has no nested-class
+     * nodes, so an annotation on an inner class is attributed to its outer
+     * class, exactly like its coverage.
+     */
+    private static AnnotationFacts annotationFactsOf(byte[] bytes, String owner) {
+        AnnotationFacts facts = new AnnotationFacts();
+        try {
+            ClassReader cr = new ClassReader(bytes);
+            cr.accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+                    return new AnnotationCollector(owner, descriptor, null, facts);
+                }
+
+                @Override
+                public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                                 String signature, String[] exceptions) {
+                    return new MethodVisitor(Opcodes.ASM9) {
+                        @Override
+                        public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+                            if (A_DYNAMIC_PROPERTY_SOURCE.equals(descriptor)) {
+                                // Any property can be registered at runtime: the
+                                // documented conservative fallback.
+                                facts.propertyRows.add(owner + "\t*\tdynamic");
+                            }
+                            return new AnnotationCollector(owner, descriptor, null, facts);
+                        }
+                    };
+                }
+            }, 0);
+        } catch (Exception ignored) {
+            // skip unreadable class files, like the static extractor
+        }
+        return facts;
     }
 
     // ------------------------------------------------------------- reflection
@@ -520,12 +798,18 @@ public class TestGraph {
      *                    falls under a Phase-2 border (a package prefix of a
      *                    dynamically-built class name), so the caller must force the
      *                    full reactor.
-     * Exit 3 = the index predates the reflection model (stale): force everything.
+     * Exit 3 = the index cannot be trusted: unsupported format, or it predates
+     * the reflection model (stale): force everything.
      */
     private static void reflectionResolveCmd(Map<String, String> opts) throws Exception {
         Path db = Paths.get(require(opts, "db"));
+        requireExistingIndex(db);
         Class.forName("org.sqlite.JDBC");
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db)) {
+            // Format first: an index without meta is unusable for every reason,
+            // and this diagnostic names the actual cause instead of blaming the
+            // reflection model (which a legacy index also predates).
+            requireCurrentFormat(c, db);
             if (!hasTable(c, "reflection_sites")) {
                 System.err.println("reflection-resolve: index has no reflection_sites table "
                         + "(predates the reflection model) -> forcing full reactor");
@@ -753,6 +1037,27 @@ public class TestGraph {
                 }
             }
         }
+
+        // Compiled classes: annotation attributes. ASM sees what source regexes
+        // cannot: @ActiveProfiles, @TestPropertySource(properties/locations),
+        // @ContextConfiguration(locations) and @DynamicPropertySource. Class
+        // literals in annotations are emitted as static edges by `static`.
+        Set<String> annPropRows = new TreeSet<>();
+        Set<String> annCfgRows = new TreeSet<>();
+        for (Path root : new Path[]{module.resolve("target/classes"),
+                module.resolve("target/test-classes")}) {
+            if (!Files.exists(root)) continue;
+            try (var stream = Files.walk(root)) {
+                for (Path f : stream.filter(p -> p.toString().endsWith(".class")).toList()) {
+                    String from = topLevel(classFileToFqcn(f, root));
+                    AnnotationFacts facts = annotationFactsOf(Files.readAllBytes(f), from);
+                    annPropRows.addAll(facts.propertyRows);
+                    annCfgRows.addAll(facts.configRows);
+                }
+            }
+        }
+        for (String row : annPropRows) propRefs.add(row.split("\t", -1));
+        for (String row : annCfgRows) configConsumers.add(row.split("\t", -1));
 
         // Resources: config keys (properties/cfg/yml) + bean declarations (XML)
         for (Path root : new Path[]{module.resolve("src/main/resources"), module.resolve("src/test/resources")}) {
@@ -1107,7 +1412,18 @@ public class TestGraph {
                 ls.add(prev);
             }
             String name = testNames.get(lastTest);
-            if (name != null) out.put(name, ls);
+            if (name != null) {
+                // Union, never replace: aggregate may merge inputs that each
+                // observed the same (class, test) pair (a duplicate FQCN in two
+                // modules, or a baseline plus a merge-patch delta). Replacing
+                // keeps only the last input's lines and can drop lines the test
+                // really covered - under-selection. Union can only over-select,
+                // and delta/G6 pruning works on test KEYS, not lines, so it is
+                // not weakened.
+                Set<Integer> existing = out.get(name);
+                if (existing == null) out.put(name, ls);
+                else existing.addAll(ls);
+            }
         }
     }
 
@@ -1193,6 +1509,10 @@ public class TestGraph {
                 module.resolve("target/test-graph").toString()));
         Path db = Paths.get(opts.getOrDefault("db",
                 module.resolve("target/test-graph/impact-index.sqlite").toString()));
+        // Provenance of the index: the commit it was built from. Optional: an
+        // index without it is still valid, it just cannot be trusted for
+        // baseline-diff selection until the caller records one.
+        String sourceCommit = normalizeSourceCommit(opts.get("source-commit"));
         // Compiled class roots to analyze for line coverage. Test classes live in
         // target/test-classes and routinely read property keys / intercept calls,
         // so coverage of them must be captured or aggregate loses property impact
@@ -1206,10 +1526,18 @@ public class TestGraph {
 
         // 1) static reference graph (DSpace-only)
         Map<String, Set<String>> refs = new HashMap<>();
+        // Edge kind per (from, to): the static pass distinguishes a plain
+        // bytecode reference from a Spring annotation attribute. The closure
+        // ignores it; the index keeps it for provenance. A pair that is both
+        // keeps "annotation" so an annotation-derived selection stays visible.
+        Map<String, String> edgeKinds = new HashMap<>();
         for (String line : Files.readAllLines(edgesFile)) {
             String[] parts = line.split("\t");
             if (parts.length < 2) continue;
             refs.computeIfAbsent(parts[0], k -> new HashSet<>()).add(parts[1]);
+            String kind = parts.length > 2 && !parts[2].isEmpty() ? parts[2] : "reference";
+            edgeKinds.merge(parts[0] + "\t" + parts[1], kind,
+                    (a, b) -> "annotation".equals(a) || "annotation".equals(b) ? "annotation" : a);
         }
 
         // 2) per-test runtime coverage.
@@ -1221,6 +1549,12 @@ public class TestGraph {
         Map<String, Set<String>> covered = new HashMap<>();
         Map<String, Buf> byClass = new TreeMap<>();
         List<String> testNames = new ArrayList<>();
+        // Classes this module can analyze (its own compiled roots). A project
+        // class executed by a test but NOT in here belongs to another module:
+        // only a class-level marker can be stored for it (see below).
+        Set<String> ownClasses = new HashSet<>();
+        for (Path dir : classDirs) collectClasses(dir, ownClasses);
+        Set<String> projectPrefixes = projectPackages(module);
         if (Files.exists(perTest)) {
             List<Path> execs;
             try (var stream = Files.walk(perTest)) {
@@ -1267,7 +1601,7 @@ public class TestGraph {
                     Analyzer an = new Analyzer(store, new ICoverageVisitor() {
                         public void visitCoverage(IClassCoverage cc) {
                             String n = cc.getName().replace('/', '.');
-                            if (!n.startsWith("org.dspace.")) return;
+                            if (!isProjectClass(n, projectPrefixes)) return;
                             int d = n.indexOf('$');
                             if (d >= 0) n = n.substring(0, d);
                             TreeSet<Integer> ls = new TreeSet<>();
@@ -1308,6 +1642,20 @@ public class TestGraph {
                         putVarint(buf.b, ln - prev);
                         prev = ln;
                     }
+                }
+                // Class-level marker for project classes outside this module's
+                // analyzed universe: the test executed them, but their lines
+                // cannot be verified here. An empty line set says exactly that,
+                // so `refine` keeps the test instead of dropping it for missing
+                // line data (which would undo the cross-module static edges).
+                // It is still one row per class inside the existing blob, never
+                // a (class, test) table.
+                for (String cls : set) {
+                    if (!isProjectClass(cls, projectPrefixes) || ownClasses.contains(cls)) continue;
+                    Buf buf = byClass.computeIfAbsent(cls, k -> new Buf());
+                    putVarint(buf.b, testId - buf.lastTest);
+                    buf.lastTest = testId;
+                    putVarint(buf.b, 0);
                 }
             }
             if (prunedTests > 0) {
@@ -1418,11 +1766,12 @@ public class TestGraph {
             // predates it is detectable by `reflection-resolve` (exit 3).
             boolean anyReflection = !reflectionSites.isEmpty();
             if (anyReflection) {
-                    c.createStatement().execute(
-                            "CREATE TABLE reflection_sites(owner TEXT, kind TEXT, target TEXT)");
-                    c.createStatement().execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)");
-                    c.createStatement().execute("INSERT INTO meta VALUES ('reflection_model','1')");
-                }
+                c.createStatement().execute(
+                        "CREATE TABLE reflection_sites(owner TEXT, kind TEXT, target TEXT)");
+            }
+            // meta is always present now: it carries the format version and the
+            // index provenance that every consumer checks before trusting the DB.
+            c.createStatement().execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)");
                 try (PreparedStatement ps1 = c.prepareStatement("INSERT INTO class_refs VALUES (?,?,?)");
                  PreparedStatement ps2 = c.prepareStatement("INSERT INTO cov_test VALUES (?,?)");
                  PreparedStatement ps3 = c.prepareStatement("INSERT INTO cov_class VALUES (?,?)");
@@ -1437,7 +1786,7 @@ public class TestGraph {
                     for (String to : e.getValue()) {
                         ps1.setString(1, e.getKey());
                         ps1.setString(2, to);
-                        ps1.setString(3, "reference");
+                        ps1.setString(3, edgeKinds.getOrDefault(e.getKey() + "\t" + to, "reference"));
                         ps1.addBatch();
                     }
                 }
@@ -1497,6 +1846,7 @@ public class TestGraph {
                     }
                 }
             }
+            writeMeta(c, sourceCommit, anyReflection);
             c.commit();
         }
         System.out.println("build: " + covered.size() + " tests, " + refs.size()
@@ -1526,6 +1876,15 @@ public class TestGraph {
         return out;
     }
 
+    /** True for this project's own classes, wherever they are compiled. */
+    private static boolean isProjectClass(String fqcn, Set<String> projectPrefixes) {
+        if (fqcn == null) return false;
+        for (String prefix : projectPrefixes) {
+            if (fqcn.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
     private static String topLevel(String fqcn) {
         int d = fqcn.indexOf('$');
         if (d >= 0) fqcn = fqcn.substring(0, d);
@@ -1539,34 +1898,28 @@ public class TestGraph {
 
     private static void impactedCmd(Map<String, String> opts) throws Exception {
         Path db = Paths.get(require(opts, "db"));
+        requireExistingIndex(db);
         boolean csv = opts.containsKey("csv");
         Class.forName("org.sqlite.JDBC");
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db)) {
+            requireCurrentFormat(c, db);
             Set<String> tests = new TreeSet<>();
             Index idx = new Index(c);
             if (opts.containsKey("property")) {
                 String key = opts.get("property");
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT test FROM property_impact WHERE key = ? ORDER BY test")) {
-                    ps.setString(1, key);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        while (rs.next()) tests.add(rs.getString(1));
-                    }
-                }
+                addPropertyImpact(c, tests, key);
+                // Documented conservative fallback: a @DynamicPropertySource can
+                // register any key at runtime, so its tests run for EVERY
+                // --property lookup (the wildcard is global, not per key).
+                addPropertyImpact(c, tests, "*");
                 emit(tests, csv, "Property: " + key);
             } else if (opts.containsKey("configfile")) {
                 String path = opts.get("configfile");
                 Set<String> keys = fileKeys(c, path);
                 // property-key based impact (cfg/properties/yml + XML id/name attributes)
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT test FROM property_impact WHERE key = ?")) {
-                    for (String k : keys) {
-                        ps.setString(1, k);
-                        try (ResultSet rs = ps.executeQuery()) {
-                            while (rs.next()) tests.add(rs.getString(1));
-                        }
-                    }
-                }
+                for (String k : keys) addPropertyImpact(c, tests, k);
+                // A dynamic property source can consume any key of the file.
+                addPropertyImpact(c, tests, "*");
                 // config-file -> consumer class -> impact(class) -> tests.
                 // Covers XML metadata/form files (submission-forms.xml, item-submission.xml,
                 // dspace/config/registries/*.xml) that have no <bean>/id attributes to key on.
@@ -1661,6 +2014,17 @@ public class TestGraph {
         return keys;
     }
 
+    /** Adds every test indexed for one property key (exact match). */
+    private static void addPropertyImpact(Connection c, Set<String> tests, String key) throws Exception {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT test FROM property_impact WHERE key = ? ORDER BY test")) {
+            ps.setString(1, key);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) tests.add(rs.getString(1));
+            }
+        }
+    }
+
     private static String fileMatchSql(String path) {
         return "file = ? OR file LIKE ?";
     }
@@ -1681,6 +2045,143 @@ public class TestGraph {
         }
     }
 
+    // ------------------------------------------------------- format/provenance
+
+    /**
+     * A missing index path is an input error, not a format problem: SQLite would
+     * silently create an empty file, the format check would then call it
+     * "legacy", and callers would quietly fall back to the full reactor. Fail
+     * loudly instead (exit 1, same class as other runtime input failures).
+     */
+    private static void requireExistingIndex(Path db) {
+        if (!Files.exists(db)) {
+            System.err.println("!! test-graph index not found: " + db);
+            System.exit(1);
+        }
+    }
+
+    private static String normalizeSourceCommit(String v) {
+        if (v == null || v.isBlank()) return SOURCE_UNKNOWN;
+        return v.trim();
+    }
+
+    /** Value of a meta key, or null when the table or the key is absent. */
+    private static String metaValue(Connection c, String key) throws Exception {
+        if (!hasTable(c, "meta")) return null;
+        try (PreparedStatement ps = c.prepareStatement("SELECT v FROM meta WHERE k = ?")) {
+            ps.setString(1, key);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
+    }
+
+    /**
+     * Reject an index written by an older or incompatible tool. Exit code 3 is
+     * deliberately distinct from 1 (failure) and 2 (usage): callers treat it as
+     * "index unusable" and force the full reactor (SPEC.md 5.4, 13.1).
+     */
+    private static void requireCurrentFormat(Connection c, Path db) throws Exception {
+        String v = metaValue(c, "format_version");
+        if (v == null) {
+            System.err.println("!! test-graph index " + db + " is legacy (no meta.format_version)"
+                    + " - rebuild it with the current tool; forcing full reactor");
+            System.exit(3);
+        }
+        if (!String.valueOf(FORMAT_VERSION).equals(v)) {
+            System.err.println("!! test-graph index " + db + " has format_version=" + v
+                    + ", this tool supports " + FORMAT_VERSION
+                    + " - rebuild it with the current tool; forcing full reactor");
+            System.exit(3);
+        }
+    }
+
+    /**
+     * Stamp the index with its format, provenance and content hash, and mirror
+     * the format in {@code PRAGMA user_version} for tools that do not read meta.
+     * Must run on the writer connection before commit, after every content row
+     * is inserted.
+     */
+    private static void writeMeta(Connection c, String sourceCommit, boolean anyReflection)
+            throws Exception {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO meta VALUES (?,?)")) {
+            ps.setString(1, "format_version");
+            ps.setString(2, String.valueOf(FORMAT_VERSION));
+            ps.addBatch();
+            ps.setString(1, "source_commit");
+            ps.setString(2, normalizeSourceCommit(sourceCommit));
+            ps.addBatch();
+            if (anyReflection) {
+                ps.setString(1, "reflection_model");
+                ps.setString(2, "1");
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO meta VALUES ('content_hash', ?)")) {
+            ps.setString(1, contentHash(c));
+            ps.executeUpdate();
+        }
+        c.createStatement().execute("PRAGMA user_version=" + FORMAT_VERSION);
+    }
+
+    /**
+     * Deterministic SHA-256 over the logical index content: every row of every
+     * content table, sorted, with type/length markers so distinct values cannot
+     * collide by concatenation. meta is excluded (it stores this hash, and
+     * source_commit must not change it). Identical content gives an identical
+     * hash regardless of insertion order or SQLite file layout.
+     */
+    private static String contentHash(Connection c) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        for (String t : HASHED_TABLES) {
+            if (!hasTable(c, t)) {
+                hashLine(md, "table " + t + ": absent");
+                continue;
+            }
+            List<String> rows = new ArrayList<>();
+            try (PreparedStatement ps = c.prepareStatement("SELECT * FROM " + t);
+                 ResultSet rs = ps.executeQuery()) {
+                int n = rs.getMetaData().getColumnCount();
+                while (rs.next()) {
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 1; i <= n; i++) {
+                        Object o = rs.getObject(i);
+                        if (o == null) {
+                            sb.append("N;");
+                        } else if (o instanceof byte[] b) {
+                            sb.append('B').append(b.length).append(':').append(toHex(b)).append(';');
+                        } else {
+                            String s = String.valueOf(o);
+                            sb.append('S').append(s.length()).append(':').append(s).append(';');
+                        }
+                    }
+                    rows.add(sb.toString());
+                }
+            }
+            Collections.sort(rows);
+            hashLine(md, "table " + t + ": " + rows.size() + " rows");
+            for (String r : rows) hashLine(md, r);
+        }
+        return toHex(md.digest());
+    }
+
+    private static void hashLine(MessageDigest md, String s) {
+        md.update(s.getBytes(StandardCharsets.UTF_8));
+        md.update((byte) '\n');
+    }
+
+    private static String toHex(byte[] b) {
+        final char[] digits = "0123456789abcdef".toCharArray();
+        char[] h = new char[b.length * 2];
+        for (int i = 0; i < b.length; i++) {
+            h[i * 2] = digits[(b[i] >> 4) & 0xf];
+            h[i * 2 + 1] = digits[b[i] & 0xf];
+        }
+        return new String(h);
+    }
+
     // ----------------------------------------------------------------- refine
 
     /**
@@ -1690,6 +2191,7 @@ public class TestGraph {
      */
     private static void refineCmd(Map<String, String> opts) throws Exception {
         Path db = Paths.get(require(opts, "db"));
+        requireExistingIndex(db);
         Path perTest = opts.containsKey("per-test") ? Paths.get(opts.get("per-test")) : null;
         Path classesDir = opts.containsKey("classes") ? Paths.get(opts.get("classes")) : null;
 
@@ -1780,6 +2282,7 @@ public class TestGraph {
         configClasses.addAll(methodLinesMap.keySet());
         configClasses.addAll(classOnly);
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db)) {
+            requireCurrentFormat(c, db);
             Index idx = new Index(c);
             // Coverage now lives inside the index (cov_data), so refinement no longer needs
             // the raw per-test .exec files or a compiled-classes directory to narrow.
@@ -2073,6 +2576,11 @@ public class TestGraph {
         if (changedLines == null || changedLines.isEmpty()) return null;
         Set<Integer> covered = idx.lines(cls).get(test);
         if (covered == null) return null;
+        // Empty set = class-level marker from `build`: the test executed a
+        // project class outside its module's analyzed universe, so line detail
+        // is unknown, not absent. Keeping the test is the only non-narrowing
+        // answer; dropping it would lose cross-module impact.
+        if (covered.isEmpty()) return Set.of();
         boolean hit = false;
         for (int l : changedLines) {
             if (covered.contains(l)) { hit = true; break; }
@@ -2137,6 +2645,11 @@ public class TestGraph {
         }
 
         Map<String, Set<String>> refs = new HashMap<>();
+        // Edge kinds are carried through the merge: "annotation" marks an edge
+        // that came from a Spring annotation attribute, and losing it here
+        // would make the aggregated index indistinguishable from bytecode-only
+        // references. The impact closure ignores kinds.
+        Map<String, String> refKinds = new HashMap<>();
         // Deduped: when merging shards of the *same* module, the module-level
         // static/config rows are repeated in every partial index, so they must
         // collapse here. class_refs dedups via the map, coverage is merged one
@@ -2160,12 +2673,40 @@ public class TestGraph {
         Set<String> allClasses = new TreeSet<>();
         Map<String, Set<String>> propImpact = new HashMap<>();
         int nClasses = 0;
+        Set<String> inputCommits = new TreeSet<>();
         try {
             // ---- pass A: static/config rows, plus the global test/class vocabulary
+            String expectedVersion = null;
             for (Path db : dbs) {
+                requireExistingIndex(db);
                 Connection sc = DriverManager.getConnection("jdbc:sqlite:" + db);
                 src.add(sc);
-                mergeMap(sc, "SELECT from_c, to_c FROM class_refs", refs);
+                // Every input must be in the current format, and all inputs must
+                // agree: merging a legacy or mismatched index would silently mix
+                // incompatible coverage semantics.
+                String ver = metaValue(sc, "format_version");
+                String token = ver == null ? "legacy (no meta.format_version)" : "format_version=" + ver;
+                if (expectedVersion == null) {
+                    expectedVersion = token;
+                } else if (!expectedVersion.equals(token)) {
+                    System.err.println("aggregate: refusing to merge indexes with mixed formats: "
+                            + expectedVersion + " vs " + token + " (" + db + ")");
+                    System.exit(3);
+                }
+                if (!String.valueOf(FORMAT_VERSION).equals(ver)) {
+                    System.err.println("aggregate: index " + db + " is " + token
+                            + ", this tool supports format_version=" + FORMAT_VERSION
+                            + " - rebuild it with the current tool");
+                    System.exit(3);
+                }
+                inputCommits.add(normalizeSourceCommit(metaValue(sc, "source_commit")));
+                for (String[] r : readDb(sc, "SELECT from_c, to_c, kind FROM class_refs")) {
+                    refs.computeIfAbsent(r[0], k -> new HashSet<>()).add(r[1]);
+                    String key = r[0] + "\t" + r[1];
+                    String kind = r.length > 2 && r[2] != null && !r[2].isEmpty() ? r[2] : "reference";
+                    refKinds.merge(key, kind,
+                            (a, b) -> "annotation".equals(a) || "annotation".equals(b) ? "annotation" : a);
+                }
                 for (String[] r : readDb(sc, "SELECT from_c, key, kind FROM property_refs")) propRefs.add(Arrays.asList(r));
                 for (String[] r : readDb(sc, "SELECT from_c, ref, kind FROM bean_refs")) beanRefs.add(Arrays.asList(r));
                 for (String[] r : readDb(sc, "SELECT file, key FROM config_keys")) configKeys.add(Arrays.asList(r));
@@ -2228,6 +2769,14 @@ public class TestGraph {
                 }
             }
 
+            // Provenance: only a single common input commit is trustworthy.
+            // Disagreeing inputs - including a known commit next to an input
+            // without provenance ("unknown") - are recorded as "mixed" rather
+            // than picking one arbitrarily.
+            String sourceCommit = inputCommits.size() == 1
+                    ? inputCommits.iterator().next()
+                    : SOURCE_MIXED;
+
             try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + out)) {
                 c.setAutoCommit(false);
                 String[] drops = {"class_refs", "test_covers", "impact", "cov_test", "cov_class", "cov_data",
@@ -2250,9 +2799,8 @@ public class TestGraph {
             if (anyReflection) {
                 c.createStatement().execute(
                         "CREATE TABLE reflection_sites(owner TEXT, kind TEXT, target TEXT)");
-                c.createStatement().execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)");
-                c.createStatement().execute("INSERT INTO meta VALUES ('reflection_model','1')");
             }
+            c.createStatement().execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)");
                 try (PreparedStatement ps1 = c.prepareStatement("INSERT INTO class_refs VALUES (?,?,?)");
                      PreparedStatement ps2 = c.prepareStatement("INSERT INTO cov_test VALUES (?,?)");
                      PreparedStatement ps3 = c.prepareStatement("INSERT INTO cov_class VALUES (?,?)");
@@ -2264,7 +2812,7 @@ public class TestGraph {
                      PreparedStatement ps9 = c.prepareStatement("INSERT INTO property_impact VALUES (?,?)");
                      PreparedStatement ps10 = c.prepareStatement("INSERT INTO config_consumers VALUES (?,?)")) {
                     for (Map.Entry<String, Set<String>> e : refs.entrySet())
-                        for (String to : e.getValue()) { ps1.setString(1, e.getKey()); ps1.setString(2, to); ps1.setString(3, "reference"); ps1.addBatch(); }
+                        for (String to : e.getValue()) { ps1.setString(1, e.getKey()); ps1.setString(2, to); ps1.setString(3, refKinds.getOrDefault(e.getKey() + "\t" + to, "reference")); ps1.addBatch(); }
                     for (Map.Entry<String, Integer> e : gTestIds.entrySet()) { ps2.setInt(1, e.getValue()); ps2.setString(2, e.getKey()); ps2.addBatch(); }
                     for (List<String> r : propRefs) { ps5.setString(1, r.get(0)); ps5.setString(2, r.get(1)); ps5.setString(3, r.get(2)); ps5.addBatch(); }
                     for (List<String> r : beanRefs) { ps6.setString(1, r.get(0)); ps6.setString(2, r.get(1)); ps6.setString(3, r.get(2)); ps6.addBatch(); }
@@ -2332,6 +2880,7 @@ public class TestGraph {
                         }
                     }
                 }
+                writeMeta(c, sourceCommit, anyReflection);
                 c.commit();
             }
         } finally {
@@ -2342,15 +2891,6 @@ public class TestGraph {
         System.out.println("aggregate: " + dbs.size() + " module indexes -> " + out
                 + " (" + nClasses + " classes with coverage, " + allTests.size() + " tests, "
                 + propImpact.size() + " impacted properties)");
-    }
-
-    private static void mergeMap(Connection c, String sql, Map<String, Set<String>> dst) throws Exception {
-        try (PreparedStatement ps = c.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                dst.computeIfAbsent(rs.getString(1), k -> new HashSet<>()).add(rs.getString(2));
-            }
-        }
     }
 
     private static List<String[]> readDb(Connection c, String sql) throws Exception {
@@ -2391,7 +2931,9 @@ public class TestGraph {
         }
 
         Class.forName("org.sqlite.JDBC");
+        requireExistingIndex(db);
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db)) {
+            requireCurrentFormat(c, db);
             Index idx = new Index(c);
             long nTests = count(c, "SELECT COUNT(*) FROM cov_test");
             long nClasses = count(c, "SELECT COUNT(*) FROM cov_class");
@@ -2541,13 +3083,15 @@ public class TestGraph {
         System.out.println("  static      --module <dir> [--out edges.tsv]");
         System.out.println("  reflection  --module <dir> [--out reflection_sites.tsv]");
         System.out.println("  config      --module <dir> [--out dir] [--root <repo>]");
-        System.out.println("  build       --module <dir> [--per-test dir] [--edges file] [--config dir] [--db file]");
+        System.out.println("  build       --module <dir> [--per-test dir] [--edges file] [--config dir] [--db file] [--source-commit <sha>]");
         System.out.println("  impacted    --db <file> (--file <src|fqcn> | --property <key> |");
         System.out.println("                          --configfile <path> | --bean <type|id> | --beanfile <path>)");
         System.out.println("  refine      --db <file> (--diff <file|-> | --base <ref> [--head <ref>]) [--classes <dir>]");
         System.out.println("  validate    --module <dir> [--per-test dir] [--db file]");
         System.out.println("  reflection-resolve --db <file>   (reads changed FQCNs on stdin)");
         System.out.println("  aggregate   --out <file> --db <m1> [--db2 <m2> ...] [--test-classes <dirs>]");
+        System.out.println("              (source_commit comes from the inputs; \"mixed\" when they disagree)");
+        System.out.println("  exit codes  0 ok, 1 failure, 2 usage, 3 index unusable (unsupported format or missing reflection model) - force full");
     }
 
     private static final class Ref {

@@ -34,6 +34,9 @@ TG="$ROOT/tools/test-graph"
 AFFECTED_YML="$ROOT/.github/workflows/test-affected.yml"
 
 FAIL=0
+# Counts suites that were skipped because a fixture tool was unavailable. A
+# skip is not a failure, but it must not be reported as a full pass either.
+SKIPPED=0
 TMPDIRS=()
 cleanup() { for d in "${TMPDIRS[@]:-}"; do [ -n "$d" ] && rm -rf "$d"; done; }
 trap cleanup EXIT
@@ -230,15 +233,15 @@ extract_s4_block() {
 # S4 — every specifically-named selected class must produce a report
 # ---------------------------------------------------------------------------
 s4() {
-  local block d1 d2 out rc
+  local block d out rc mut
   block="$(extract_s4_block)"
   if [ -z "$block" ]; then fail "S4 could not extract assertion block"; return; fi
 
   # negative: selected WantedTest, only an unrelated report exists -> fail
-  d1="$(newtmp)"
-  mkdir -p "$d1/dspace-api/target/surefire-reports"
-  : > "$d1/dspace-api/target/surefire-reports/TEST-org.dspace.OtherTest.xml"
-  out="$(cd "$d1" && UT_CSV=WantedTest IT_CSV= bash -c "$block" 2>&1)"; rc=$?
+  d="$(newtmp)"
+  mkdir -p "$d/dspace-api/target/surefire-reports"
+  : > "$d/dspace-api/target/surefire-reports/TEST-org.dspace.OtherTest.xml"
+  out="$(cd "$d" && UT_CSV=WantedTest IT_CSV= bash -c "$block" 2>&1)"; rc=$?
   if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'NO report'; then
     pass "S4 missing selected class fails loud (exit 1)"
   else
@@ -246,14 +249,95 @@ s4() {
   fi
 
   # positive: the report names the selected class (as surefire writes it) -> pass
-  d2="$(newtmp)"
-  mkdir -p "$d2/dspace-api/target/surefire-reports"
-  : > "$d2/dspace-api/target/surefire-reports/TEST-org.dspace.impact.WantedTest.xml"
-  ( cd "$d2" && UT_CSV=WantedTest IT_CSV= bash -c "$block" ) >/dev/null 2>&1; rc=$?
+  d="$(newtmp)"
+  mkdir -p "$d/dspace-api/target/surefire-reports"
+  : > "$d/dspace-api/target/surefire-reports/TEST-org.dspace.impact.WantedTest.xml"
+  ( cd "$d" && UT_CSV=WantedTest IT_CSV= bash -c "$block" ) >/dev/null 2>&1; rc=$?
   if [ "$rc" -eq 0 ]; then
     pass "S4 present selected class passes"
   else
     fail "S4 positive (rc=$rc)"
+  fi
+
+  # sidecar (ut-fqcn.csv/it-fqcn.csv): exact FQCN match -> pass
+  d="$(newtmp)"
+  mkdir -p "$d/dspace-api/target/surefire-reports" "$d/target/test-graph/affected"
+  : > "$d/dspace-api/target/surefire-reports/TEST-org.dspace.impact.WantedTest.xml"
+  printf '%s\n' 'org.dspace.impact.WantedTest' > "$d/target/test-graph/affected/ut-fqcn.csv"
+  ( cd "$d" && UT_CSV=WantedTest IT_CSV= bash -c "$block" ) >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    pass "S4 sidecar exact FQCN match passes"
+  else
+    fail "S4 sidecar exact (rc=$rc)"
+  fi
+
+  # sidecar with one missing FQCN -> fail and name the missing FQCN
+  d="$(newtmp)"
+  mkdir -p "$d/dspace-api/target/surefire-reports" "$d/target/test-graph/affected"
+  : > "$d/dspace-api/target/surefire-reports/TEST-org.dspace.impact.ATest.xml"
+  printf '%s\n' 'org.dspace.impact.ATest,org.dspace.impact.BTest' > "$d/target/test-graph/affected/ut-fqcn.csv"
+  out="$(cd "$d" && UT_CSV=ATest,BTest IT_CSV= bash -c "$block" 2>&1)"; rc=$?
+  if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'org.dspace.impact.BTest'; then
+    pass "S4 sidecar missing FQCN fails and names it"
+  else
+    fail "S4 sidecar missing (rc=$rc; out=$out)"
+  fi
+
+  # decoy: a report with the same SIMPLE name from another package is rejected
+  # when the sidecar is present...
+  d="$(newtmp)"
+  mkdir -p "$d/dspace-api/target/surefire-reports" "$d/target/test-graph/affected"
+  : > "$d/dspace-api/target/surefire-reports/TEST-org.dspace.other.WantedTest.xml"
+  printf '%s\n' 'org.dspace.impact.WantedTest' > "$d/target/test-graph/affected/ut-fqcn.csv"
+  ( cd "$d" && UT_CSV=WantedTest IT_CSV= bash -c "$block" ) >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 1 ]; then
+    pass "S4 sidecar rejects same-simple-name decoy"
+  else
+    fail "S4 decoy accepted (rc=$rc)"
+  fi
+
+  # ...while the same tree WITHOUT the sidecar passes (old simple-name behavior)
+  rm -f "$d/target/test-graph/affected/ut-fqcn.csv"
+  ( cd "$d" && UT_CSV=WantedTest IT_CSV= bash -c "$block" ) >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    pass "S4 sidecar absent keeps old simple-name behavior"
+  else
+    fail "S4 no-sidecar fallback (rc=$rc)"
+  fi
+
+  # empty sidecar with a non-empty CSV must not weaken the simple-name check
+  d="$(newtmp)"
+  mkdir -p "$d/dspace-api/target/surefire-reports" "$d/target/test-graph/affected"
+  : > "$d/dspace-api/target/surefire-reports/TEST-org.dspace.OtherTest.xml"
+  : > "$d/target/test-graph/affected/ut-fqcn.csv"
+  ( cd "$d" && UT_CSV=WantedTest IT_CSV= bash -c "$block" ) >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 1 ]; then
+    pass "S4 empty sidecar does not weaken the check"
+  else
+    fail "S4 empty sidecar (rc=$rc)"
+  fi
+
+  # mutation: with fqcn_check removed the decoy is accepted, proving the sidecar
+  # probes above depend on the assertion (they would fail if it were deleted)
+  mut="$(printf '%s\n' "$block" | awk '
+    /fqcn_check\(\) \{/ { skip=1 }
+    skip { if ($0 ~ /^[[:space:]]*}[[:space:]]*$/) skip=0; next }
+    /fqcn_check target\// { next }
+    { print }
+  ')"
+  if printf '%s\n' "$mut" | grep -q 'fqcn_check'; then
+    fail "S4 mutation could not remove fqcn_check"
+  else
+    d="$(newtmp)"
+    mkdir -p "$d/dspace-api/target/surefire-reports" "$d/target/test-graph/affected"
+    : > "$d/dspace-api/target/surefire-reports/TEST-org.dspace.other.WantedTest.xml"
+    printf '%s\n' 'org.dspace.impact.WantedTest' > "$d/target/test-graph/affected/ut-fqcn.csv"
+    ( cd "$d" && UT_CSV=WantedTest IT_CSV= bash -c "$mut" ) >/dev/null 2>&1; rc=$?
+    if [ "$rc" -eq 0 ]; then
+      pass "S4 mutation: deleting fqcn_check lets the decoy pass"
+    else
+      fail "S4 mutation probe still rejects the decoy (rc=$rc)"
+    fi
   fi
 }
 
@@ -473,6 +557,8 @@ JAVA
     fi
     sqlite3 "$d/roadmap.sqlite" <<'SQL'
 CREATE TABLE reflection_sites(owner TEXT, kind TEXT, target TEXT);
+CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
+INSERT INTO meta VALUES('format_version','1');
 INSERT INTO reflection_sites VALUES
  ('org.dspace.probe0.ConstantCaller','forName','org.dspace.core.Plugin'),
  ('org.dspace.probe0.DynamicCaller','forName',''),
@@ -494,13 +580,16 @@ SQL
       grep -qF 'org.other.Unrelated' "$d/plan" \
         && { echo "  R0 flagged an unrelated class"; ok=0; }
     fi
-    sqlite3 "$d/stale.sqlite" 'CREATE TABLE t(x);'
+    # Current format but no reflection model: the probe must fail on the
+    # reflection cause, not on the format gate.
+    sqlite3 "$d/stale.sqlite" "CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
+      INSERT INTO meta VALUES('format_version','1');"
     rc=0
     printf 'org.dspace.core.Plugin\n' \
       | M2="$m2" bash "$TG/run.sh" reflection-resolve --db "$d/stale.sqlite" \
         >/dev/null 2>"$d/stale.err" || rc=$?
-    { [ "$rc" -eq 3 ] && grep -q 'forcing full reactor' "$d/stale.err"; } \
-      || { echo "  R0 stale index did not fail closed (rc=$rc)"; ok=0; }
+    { [ "$rc" -eq 3 ] && grep -q 'no reflection_sites' "$d/stale.err"; } \
+      || { echo "  R0 stale index did not fail closed for the reflection cause (rc=$rc)"; ok=0; }
   fi
 
   if [ "$ok" -eq 1 ]; then pass "R0 reflection safety net (extract -> resolve -> marker -> workflows)"
@@ -983,7 +1072,10 @@ CREATE TABLE bean_refs(from_c TEXT,ref TEXT,kind TEXT);
 CREATE TABLE config_keys(file TEXT,key TEXT);
 CREATE TABLE bean_decls(file TEXT,bean_type TEXT,bean_id TEXT);
 CREATE TABLE config_consumers(file TEXT,class TEXT);
+CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
+INSERT INTO meta VALUES('format_version','1');
 INSERT INTO cov_test VALUES (0,'org.x.KeepTest.probe'),(1,'org.x.GoneTest.probe');
+PRAGMA user_version=1;
 SQL
     rc=0
     M2="$m2" bash "$TG/run.sh" aggregate --out "$d/out1.sqlite" --db "$src" \
@@ -1015,8 +1107,60 @@ SQL
 s1
 g6
 
+# Index provenance/versioning probes (format gate, aggregate provenance,
+# affected.sh exit-3 handling). Needs sqlite3 and the test-graph runtime jars;
+# skip loudly when they are unavailable (the same guard as G6 uses).
+m2="${M2:-$HOME/.m2/repository}"
+idx_jars=1
+for j in org/jacoco/org.jacoco.core org/ow2/asm/asm org/ow2/asm/asm-tree \
+         org/ow2/asm/asm-commons org/xerial/sqlite-jdbc; do
+  [ -n "$(find "$m2/$j" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' 2>/dev/null | head -1)" ] \
+    || idx_jars=0
+done
+if ! command -v sqlite3 >/dev/null 2>&1 || [ "$idx_jars" -eq 0 ]; then
+  echo "SKIP: index provenance probes (sqlite3 or test-graph runtime jars unavailable)"
+  SKIPPED=1
+else
+  bash "$TG/tests/run-index-checks.sh"
+  idx_rc=$?
+  if [ "$idx_rc" -eq 0 ]; then
+    pass "index provenance/versioning probes"
+  elif [ "$idx_rc" -eq 77 ]; then
+    # 77 = the suite ran but a fixture was skipped (e.g. no javac): report the
+    # skip instead of turning it into a green PASS.
+    echo "SKIP: index provenance probes (a fixture tool is unavailable)"
+    SKIPPED=1
+  else
+    fail "index provenance/versioning probes"
+  fi
+fi
+
+# Independent Spring-annotation probes (MF-01). Same runtime as the index
+# probes plus the JaCoCo agent runtime jar: the fixture tests really execute
+# under the agent. Missing prerequisites skip the suite; a run that starts and
+# fails is a failure.
+spring_agent=0
+[ -n "$(find "$m2/org/jacoco/org.jacoco.agent" -name 'org.jacoco.agent-*-runtime.jar' 2>/dev/null | head -1)" ] \
+  && spring_agent=1
+if ! tg_runtime_ok || [ "$spring_agent" -eq 0 ]; then
+  echo "SKIP: spring annotation probes (javac, test-graph runtime or JaCoCo agent jars unavailable)"
+  SKIPPED=1
+else
+  if bash "$TG/tests/run-spring-annotation-checks.sh"; then
+    pass "spring annotation impact probes"
+  else
+    fail "spring annotation impact probes"
+  fi
+fi
+
 if [ "$FAIL" -eq 0 ]; then
-  echo "ALL LOCAL CHECKS PASSED"
+  # A skip keeps exit 0 but changes the wording: callers must be able to tell
+  # "everything ran and passed" from "what could run passed".
+  if [ "$SKIPPED" -ne 0 ]; then
+    echo "ALL LOCAL CHECKS PASSED WITH SKIPS"
+  else
+    echo "ALL LOCAL CHECKS PASSED"
+  fi
 else
   echo "LOCAL CHECKS FAILED" >&2
 fi
