@@ -13,10 +13,11 @@ import java.util.TreeMap;
  * conservatively) and grouped by {@code (module, test type)}: one Maven command
  * per group is produced by {@link MavenRunnerAdapter} and executed exactly
  * once. UT and IT therefore stay separate ({@code test} vs {@code verify}), as
- * required by SPEC §4.4. The group verdict is projected onto every identity of
- * the group; a failed invocation marks the whole group
- * {@link ExecutionState#FAILED}, which is conservative but never loses a
- * failure. A runner exception or error becomes a FAILED result with
+ * required by SPEC §4.4. The task handed to the runner carries the full group
+ * membership, and the runner returns one verdict per selected identity
+ * (OPEN-FINDINGS MF-09). A missing verdict for a selected identity is turned
+ * into {@link ExecutionState#FAILED}, never into a green result; a runner
+ * exception or error marks the whole group FAILED with
  * {@link TestExecutionResult#NO_EXIT_CODE} instead of propagating and
  * discarding the other results.</p>
  *
@@ -26,15 +27,6 @@ import java.util.TreeMap;
  *
  * <p>Results are returned sorted by {@link TestIdentity}, so the output is
  * deterministic for any permutation of the same wave.</p>
- *
- * <p><strong>Known M2 limitation (OPEN-FINDINGS MF-09):</strong> the command
- * exit code is the only verdict. {@link MavenRunnerAdapter} passes
- * {@code -Dsurefire.failIfNoSpecifiedTests=false} (and the Failsafe
- * equivalent), so a renamed or never-run selected class still exits 0. With a
- * real runner that maps exit 0 to {@link ExecutionState#DONE}, every member of
- * the group would be reported DONE even though the class did not execute. Until
- * per-class Surefire/Failsafe report parsing exists, a group success must not be
- * read as proof that each member ran.</p>
  *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
@@ -108,46 +100,68 @@ public final class WaveExecutor implements WaveDispatcher {
                 .sorted()
                 .toList();
         List<String> command = adapter.buildCommand(group.module(), group.testType(), testClasses);
-        TestIdentity representative = candidates.get(0).identity();
+        List<TestIdentity> identities = candidates.stream()
+                .map(ExecutionCandidate::identity)
+                .toList();
 
         if (command.isEmpty()) {
-            return candidates.stream()
-                    .map(candidate -> TestExecutionResult.skipped(candidate.identity(), 0L))
+            return identities.stream()
+                    .map(identity -> TestExecutionResult.skipped(identity, 0L))
                     .toList();
         }
 
-        TestExecutionTask task = new TestExecutionTask(representative, command);
-        TestExecutionResult verdict;
+        TestExecutionTask task = new TestExecutionTask(identities, group.testType(), command);
         try {
-            verdict = runner.run(task);
-            if (verdict == null) {
-                verdict = TestExecutionResult.failed(
-                        representative,
-                        TestExecutionResult.NO_EXIT_CODE,
-                        0L,
-                        "runner returned no verdict");
-            }
+            return normalize(identities, runner.run(task));
         } catch (Throwable throwable) {
             if (throwable instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            verdict = TestExecutionResult.failed(
-                    representative,
-                    TestExecutionResult.NO_EXIT_CODE,
-                    0L,
-                    describe(throwable));
+            return failedGroup(identities, describe(throwable));
+        }
+    }
+
+    /**
+     * Keeps exactly one verdict per selected identity. Verdicts for foreign
+     * identities are ignored and a selected identity the runner did not
+     * account for becomes FAILED: a missing verdict is never a success.
+     */
+    private static List<TestExecutionResult> normalize(
+            List<TestIdentity> identities, List<TestExecutionResult> verdicts) {
+        Map<TestIdentity, TestExecutionResult> byIdentity = new TreeMap<>(
+                TestIdentity.DETERMINISTIC_ORDER);
+        if (verdicts != null) {
+            for (TestExecutionResult verdict : verdicts) {
+                if (verdict != null && identities.contains(verdict.identity())) {
+                    byIdentity.putIfAbsent(verdict.identity(), verdict);
+                }
+            }
         }
 
-        List<TestExecutionResult> results = new ArrayList<>(candidates.size());
-        for (ExecutionCandidate candidate : candidates) {
-            results.add(new TestExecutionResult(
-                    candidate.identity(),
-                    verdict.state(),
-                    verdict.exitCode(),
-                    verdict.durationMs(),
-                    verdict.failureMessage()));
+        List<TestExecutionResult> results = new ArrayList<>(identities.size());
+        for (TestIdentity identity : identities) {
+            TestExecutionResult verdict = byIdentity.get(identity);
+            if (verdict == null) {
+                verdict = TestExecutionResult.failed(
+                        identity,
+                        TestExecutionResult.NO_EXIT_CODE,
+                        0L,
+                        "runner returned no verdict for " + identity.testClass());
+            }
+            results.add(verdict);
         }
         return results;
+    }
+
+    private static List<TestExecutionResult> failedGroup(
+            List<TestIdentity> identities, String message) {
+        return identities.stream()
+                .map(identity -> TestExecutionResult.failed(
+                        identity,
+                        TestExecutionResult.NO_EXIT_CODE,
+                        0L,
+                        message))
+                .toList();
     }
 
     private static String describe(Throwable throwable) {

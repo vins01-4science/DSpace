@@ -188,7 +188,7 @@ class WaveExecutorTest {
             if (task.identity().module().equals("dspace-api")) {
                 throw new AssertionError("broken runner");
             }
-            return TestExecutionResult.done(task.identity(), 1L);
+            return List.of(TestExecutionResult.done(task.identity(), 1L));
         };
 
         List<TestExecutionResult> results = new WaveExecutor(runner).execute(wave(
@@ -221,6 +221,83 @@ class WaveExecutorTest {
         } finally {
             Thread.interrupted();
         }
+    }
+
+    @Test
+    void taskCarriesEverySelectedIdentityOfTheGroup() {
+        FakeTestRunner runner = new FakeTestRunner();
+
+        new WaveExecutor(runner).execute(wave(
+                candidate("dspace-api", "org.dspace.b.BTest", TestType.UNIT),
+                candidate("dspace-api", "org.dspace.a.ATest", TestType.UNIT)));
+
+        assertEquals(1, runner.tasks.size());
+        assertEquals(
+                Set.of(
+                        new TestIdentity("dspace-api", "org.dspace.a.ATest"),
+                        new TestIdentity("dspace-api", "org.dspace.b.BTest")),
+                Set.copyOf(runner.tasks.get(0).identities()));
+        assertEquals(TestType.UNIT, runner.tasks.get(0).testType());
+    }
+
+    @Test
+    void keepsPerIdentityVerdictsOfOneGroup() {
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.behavior = task -> task.identities().stream()
+                .map(identity -> identity.testClass().contains("BTest")
+                        ? TestExecutionResult.failed(identity, 1, 0L, "b failed")
+                        : TestExecutionResult.done(identity, 0L))
+                .toList();
+
+        List<TestExecutionResult> results = new WaveExecutor(runner).execute(wave(
+                candidate("dspace-api", "org.dspace.a.ATest", TestType.UNIT),
+                candidate("dspace-api", "org.dspace.b.BTest", TestType.UNIT)));
+
+        assertEquals(2, results.size());
+        assertEquals(ExecutionState.DONE, results.stream()
+                .filter(result -> result.identity().testClass().contains("ATest"))
+                .findFirst()
+                .orElseThrow()
+                .state());
+        assertEquals(ExecutionState.FAILED, results.stream()
+                .filter(result -> result.identity().testClass().contains("BTest"))
+                .findFirst()
+                .orElseThrow()
+                .state());
+    }
+
+    @Test
+    void missingVerdictForAGroupMemberIsFailedNeverDone() {
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.behavior = task -> List.of(
+                TestExecutionResult.done(task.identity(), 0L));
+
+        List<TestExecutionResult> results = new WaveExecutor(runner).execute(wave(
+                candidate("dspace-api", "org.dspace.a.ATest", TestType.UNIT),
+                candidate("dspace-api", "org.dspace.b.BTest", TestType.UNIT)));
+
+        assertEquals(2, results.size());
+        TestExecutionResult missing = results.stream()
+                .filter(result -> result.identity().testClass().contains("BTest"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(ExecutionState.FAILED, missing.state());
+        assertTrue(missing.failureMessage().contains("no verdict"));
+    }
+
+    @Test
+    void verdictForAForeignIdentityIsIgnored() {
+        FakeTestRunner runner = new FakeTestRunner();
+        TestIdentity foreign = new TestIdentity("dspace-api", "org.dspace.zzz.ForeignTest");
+        runner.behavior = task -> List.of(TestExecutionResult.done(foreign, 0L));
+
+        List<TestExecutionResult> results = new WaveExecutor(runner).execute(wave(
+                candidate("dspace-api", "org.dspace.a.ATest", TestType.UNIT)));
+
+        assertEquals(1, results.size());
+        assertEquals(new TestIdentity("dspace-api", "org.dspace.a.ATest"),
+                results.get(0).identity());
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
     }
 
     @Test

@@ -82,9 +82,9 @@ class SpeculativeSchedulerTest {
     @Test
     void failureIsPreservedWhenLaterWaveResubmitsTheIdentity() {
         FakeTestRunner runner = new FakeTestRunner();
-        runner.behavior = task -> task.identity().testClass().endsWith("BrokenTest")
+        runner.behavior = task -> List.of(task.identity().testClass().endsWith("BrokenTest")
                 ? TestExecutionResult.failed(task.identity(), 1, 5L, "boom")
-                : TestExecutionResult.done(task.identity(), 5L);
+                : TestExecutionResult.done(task.identity(), 5L));
         SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
 
         scheduler.submitAndDrain(wave(1, candidate("org.dspace.a.BrokenTest", TestType.UNIT)));
@@ -319,7 +319,7 @@ class SpeculativeSchedulerTest {
             } finally {
                 active.decrementAndGet();
             }
-            return TestExecutionResult.done(task.identity(), 1L);
+            return List.of(TestExecutionResult.done(task.identity(), 1L));
         };
         SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
         scheduler.submit(wave(1, candidate("org.dspace.a.ATest", TestType.UNIT)));
@@ -357,7 +357,7 @@ class SpeculativeSchedulerTest {
             if (task.identity().testClass().equals("org.dspace.a.ATest")) {
                 throw new InterruptedException("stopped");
             }
-            return TestExecutionResult.done(task.identity(), 1L);
+            return List.of(TestExecutionResult.done(task.identity(), 1L));
         };
         SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
         scheduler.submit(wave(1, candidate("org.dspace.a.ATest", TestType.UNIT)));
