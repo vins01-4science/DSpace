@@ -5,10 +5,14 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -27,8 +31,12 @@ import java.util.function.Function;
  * {@link WaveExecutor}. Every wave is dispatched even after a failure: a
  * failing group never short-circuits the remaining groups or waves. The runner
  * is injected ({@link TestRunner}); the command-line default is a
- * {@link MavenTestRunner} rooted at {@code --repo-root}, so the Maven commands
- * run from the repository root. Tests inject a fake runner and never start
+ * {@link MavenTestRunner} rooted at {@code --repo-root} for report lookup and
+ * module resolution. Maven itself is started without a working directory, so
+ * the child process inherits the JVM working directory: launch
+ * {@code ExecuteCommand} from the repository root (or with a working directory
+ * equal to {@code --repo-root}), otherwise Maven writes its reports outside
+ * the root the runner reads. Tests inject a fake runner and never start
  * Maven.</p>
  *
  * <p><strong>Outputs.</strong> {@code --results} receives a deterministic JSON
@@ -36,10 +44,17 @@ import java.util.function.Function;
  * {@code module, testClass, state, exitCode, durationMs, failureMessage}.
  * {@code --metrics} receives the {@link MetricsReport} JSON of
  * {@link MetricsCollector}: all SPEC §11 metrics, durations taken from the
- * results, the test universe defaulting to the plan selection (so the ratio is
- * 100% unless {@code --universe} says otherwise), and the ground-truth fields
- * (precision, recall, regression escape rate) only evaluated when
- * {@code --ground-truth <tp>,<fp>,<fn>} is provided.</p>
+ * results, and the ground-truth fields (precision, recall, regression escape
+ * rate) only evaluated when {@code --ground-truth <tp>,<fp>,<fn>} is provided.
+ * The full test universe is a required explicit input ({@code --universe}) and
+ * is never inferred from the plan selection, which would make the gated
+ * efficiency metric vacuously 100%; it must be at least the number of selected
+ * tests. {@code firstFeedbackDuration} follows the order results actually came
+ * back in (wave order, then the executor's deterministic order within a wave),
+ * not plan order. The current {@link MavenTestRunner} does not measure
+ * durations, so a real Maven run reports zero durations until the runner
+ * records timing. Both output files are written through temporary siblings and
+ * renamed into place: a failed write leaves no partial output behind.</p>
  *
  * <p><strong>Exit codes.</strong></p>
  * <ul>
@@ -59,8 +74,8 @@ import java.util.function.Function;
  * </ul>
  *
  * <pre>
- * ExecuteCommand --plan &lt;file&gt; [--results &lt;file&gt;] [--metrics &lt;file&gt;] \
- *                [--repo-root &lt;dir&gt;] [--universe &lt;n&gt;] [--ground-truth &lt;tp,fp,fn&gt;]
+ * ExecuteCommand --plan &lt;file&gt; --universe &lt;n&gt; [--results &lt;file&gt;] \
+ *                [--metrics &lt;file&gt;] [--repo-root &lt;dir&gt;] [--ground-truth &lt;tp,fp,fn&gt;]
  * </pre>
  *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
@@ -81,6 +96,9 @@ public final class ExecuteCommand {
     private static final String DEFAULT_METRICS =
             "target/test-graph/plan/execution-metrics.json";
 
+    /** Upper bound for the plan file; anything larger is invalid input, not an OOM. */
+    static final int MAX_PLAN_BYTES = 64 * 1024 * 1024;
+
     private static final ObjectMapper JSON = JsonMapper.builder()
             .enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
             .build();
@@ -91,17 +109,21 @@ public final class ExecuteCommand {
 
     private static final String USAGE = String.join(
             System.lineSeparator(),
-            "Usage: ExecuteCommand --plan <file> [options]",
+            "Usage: ExecuteCommand --plan <file> --universe <n> [options]",
             "  --plan <file>            serialized ExecutionPlan JSON (required)",
+            "  --universe <n>           full test universe for coverage metrics",
+            "                           (required, >= the plan selection; never",
+            "                           inferred from the plan)",
             "  --results <file>         results JSON output",
             "                           (default: " + DEFAULT_RESULTS + ")",
             "  --metrics <file>         metrics JSON output",
             "                           (default: " + DEFAULT_METRICS + ")",
-            "  --repo-root <dir>        repository root the Maven runner works in (default: .)",
-            "  --universe <n>           full test universe for coverage metrics",
-            "                           (default: the plan selection)",
+            "  --repo-root <dir>        repository root for report lookup and module",
+            "                           resolution; Maven inherits the JVM working",
+            "                           directory, so run from this root (default: .)",
             "  --ground-truth <tp,fp,fn> optional confusion counts for precision/recall",
             "  -h, --help               print this help",
+            "A repeated option keeps its last value.",
             "Exit codes: 0 every identity DONE (an empty plan exits 0),",
             "            1 any identity not DONE, 2 invalid input, plan or output.");
 
@@ -211,9 +233,14 @@ public final class ExecuteCommand {
             if (planFile == null) {
                 throw new IllegalArgumentException("--plan is required");
             }
+            if (universe == null) {
+                throw new IllegalArgumentException(
+                        "--universe is required: the full test universe is never "
+                                + "inferred from the plan selection");
+            }
 
             ExecutionPlan plan = new PlanSerializer()
-                    .deserialize(Files.readString(Path.of(planFile)));
+                    .deserialize(readPlan(Path.of(planFile)));
             new PlanValidator().validate(plan);
 
             Path root = Path.of(repoRoot).toAbsolutePath().normalize();
@@ -222,27 +249,29 @@ public final class ExecuteCommand {
                         "--repo-root is not a directory: " + repoRoot);
             }
 
-            List<TestExecutionResult> results = execute(plan, root);
-            int selectedTests = selectedIdentities(plan).size();
+            ExecutionOutcome outcome = execute(plan, root);
             MetricsReport metrics = new MetricsCollector().collect(
                     plan,
-                    results,
+                    outcome.completionOrder(),
                     Map.of(),
                     groundTruth == null ? null : groundTruth(groundTruth),
-                    universe == null ? selectedTests : universe);
+                    universe);
 
             Path resultsPath = Path.of(resultsFile);
             Path metricsPath = Path.of(metricsFile);
-            Files.writeString(resultsPath, resultsJson(results));
-            Files.writeString(metricsPath, metrics.toJson() + System.lineSeparator());
+            writeOutputs(
+                    resultsPath,
+                    resultsJson(outcome.planOrder()),
+                    metricsPath,
+                    metrics.toJson() + System.lineSeparator());
 
-            int exitCode = exitCode(results);
-            long notDone = results.stream()
+            int exitCode = exitCode(outcome.planOrder());
+            long notDone = outcome.planOrder().stream()
                     .filter(result -> result.state() != ExecutionState.DONE)
                     .count();
             out.printf(
                     "ExecuteCommand: %d identities, %d not DONE (exit %d); results: %s; metrics: %s%n",
-                    results.size(), notDone, exitCode, resultsPath, metricsPath);
+                    outcome.planOrder().size(), notDone, exitCode, resultsPath, metricsPath);
             return exitCode;
         } catch (IllegalArgumentException e) {
             err.println("ExecuteCommand: " + e.getMessage());
@@ -261,13 +290,22 @@ public final class ExecuteCommand {
      * Executes every wave in plan order. Remaining waves are only abandoned on
      * interruption (the interrupt flag is preserved); every identity left
      * without a verdict is then reported FAILED, never DONE.
+     *
+     * <p>Two orders are kept on purpose: {@code planOrder} (the plan's own
+     * identity order) feeds the deterministic results JSON and the exit code,
+     * while {@code completionOrder} (the order verdicts actually arrived in)
+     * feeds the {@code firstFeedbackDuration} metric of {@link MetricsCollector}.
+     * Within a wave {@link WaveExecutor} returns results in its deterministic
+     * identity order, so that is the finest completion order observable here.</p>
      */
-    private List<TestExecutionResult> execute(ExecutionPlan plan, Path repoRoot) {
+    private ExecutionOutcome execute(ExecutionPlan plan, Path repoRoot) {
         WaveExecutor executor = new WaveExecutor(runnerFactory.apply(repoRoot));
         Map<TestIdentity, TestExecutionResult> byIdentity = new LinkedHashMap<>();
+        Map<TestIdentity, TestExecutionResult> completion = new LinkedHashMap<>();
         boolean interrupted = false;
         for (ExecutionWave wave : plan.waves()) {
             for (TestExecutionResult result : executor.execute(wave)) {
+                completion.merge(result.identity(), result, ExecuteCommand::higherPrecedence);
                 byIdentity.merge(result.identity(), result, ExecuteCommand::higherPrecedence);
             }
             if (Thread.currentThread().isInterrupted()) {
@@ -276,7 +314,7 @@ public final class ExecuteCommand {
             }
         }
 
-        List<TestExecutionResult> results = new ArrayList<>();
+        List<TestExecutionResult> planOrder = new ArrayList<>();
         for (TestIdentity identity : selectedIdentities(plan)) {
             TestExecutionResult result = byIdentity.get(identity);
             if (result == null) {
@@ -288,9 +326,85 @@ public final class ExecuteCommand {
                                 ? "not executed: run interrupted"
                                 : "not executed: no verdict");
             }
-            results.add(result);
+            planOrder.add(result);
         }
-        return List.copyOf(results);
+        return new ExecutionOutcome(
+                List.copyOf(planOrder), List.copyOf(completion.values()));
+    }
+
+    /** Results of one execution in both orders the outputs need. */
+    private record ExecutionOutcome(
+            List<TestExecutionResult> planOrder,
+            List<TestExecutionResult> completionOrder) {
+    }
+
+    /**
+     * Reads the plan with a hard size cap: an oversized plan is invalid input
+     * (exit 2), never an unbounded allocation.
+     */
+    private static String readPlan(Path planFile) throws IOException {
+        long size = Files.size(planFile);
+        if (size > MAX_PLAN_BYTES) {
+            throw new IllegalArgumentException(
+                    "plan is larger than " + MAX_PLAN_BYTES + " bytes: " + planFile);
+        }
+        try (InputStream in = Files.newInputStream(planFile)) {
+            byte[] bytes = in.readNBytes(MAX_PLAN_BYTES + 1);
+            if (bytes.length > MAX_PLAN_BYTES) {
+                throw new IllegalArgumentException(
+                        "plan is larger than " + MAX_PLAN_BYTES + " bytes: " + planFile);
+            }
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
+     * Writes both outputs through temporary siblings and renames them into
+     * place, so a failure never leaves a half-written result/metrics pair: on
+     * error the temporaries (and an already renamed results file) are removed.
+     */
+    private static void writeOutputs(
+            Path resultsPath, String resultsJson, Path metricsPath, String metricsJson)
+            throws IOException {
+        Path resultsTmp = tempSibling(resultsPath);
+        Path metricsTmp = null;
+        boolean resultsMoved = false;
+        try {
+            Files.writeString(resultsTmp, resultsJson);
+            metricsTmp = tempSibling(metricsPath);
+            Files.writeString(metricsTmp, metricsJson);
+            Files.move(resultsTmp, resultsPath, StandardCopyOption.REPLACE_EXISTING);
+            resultsMoved = true;
+            Files.move(metricsTmp, metricsPath, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException | RuntimeException e) {
+            deleteQuietly(resultsTmp);
+            deleteQuietly(metricsTmp);
+            if (resultsMoved) {
+                deleteQuietly(resultsPath);
+            }
+            throw e;
+        }
+    }
+
+    /** Creates a temporary file next to the target so the rename stays atomic. */
+    private static Path tempSibling(Path target) throws IOException {
+        Path absolute = target.toAbsolutePath();
+        Path parent = absolute.getParent();
+        if (parent == null || !Files.isDirectory(parent)) {
+            throw new FileNotFoundException("output directory does not exist: " + parent);
+        }
+        return Files.createTempFile(parent, "." + absolute.getFileName() + ".", ".tmp");
+    }
+
+    private static void deleteQuietly(Path file) {
+        if (file == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException ignored) {
+            // best-effort cleanup: the original failure is the one reported
+        }
     }
 
     private static TestExecutionResult higherPrecedence(

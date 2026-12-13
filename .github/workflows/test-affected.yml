@@ -211,13 +211,13 @@ jobs:
       # the legacy arms below consume, and publishes it as an artifact. It is
       # purely additive: nothing here feeds the run arms, so with the flag off
       # (default) this step is skipped and the job behaves exactly as before.
-      # continue-on-error keeps the shadow artifact from ever blocking the run
-      # it shadows (a plan failure must not skip "Run affected tests").
+      # When the flag is on the plan executor below consumes this artifact and
+      # is part of the gate, so the producer is NOT continue-on-error: a missing
+      # plan must fail the flag-on run instead of being silently skipped.
       # Rollback: TEST_GRAPH_PLAN='false' in the job env (or delete this step
       # and the upload step).
       - name: Generate execution plan
         if: env.TEST_GRAPH_PLAN == 'true'
-        continue-on-error: true
         env:
           DB: ${{ steps.baseline.outputs.db }}
           BASELINE_FOUND: ${{ steps.affected.outputs.baseline_found }}
@@ -501,6 +501,12 @@ jobs:
       # not pass, 2 = invalid plan/IO). The legacy "Run affected tests" step is
       # untouched and still owns the selection.
       #
+      # The metrics universe is the index's full test universe (cov_test), never
+      # the plan selection: selected/total would otherwise be vacuously 100%.
+      # Without a baseline there is no index and the selection is empty, so 0 is
+      # the honest universe; with a baseline, sqlite3 (already used by the plan
+      # producer) is required to size it - failing is better than lying.
+      #
       # `if:` semantics: this step has a plain `if:` and no status function, so
       # GitHub ANDs it with the implicit success() guard - it is SKIPPED when
       # the legacy step failed, and can therefore never mask a legacy failure.
@@ -508,6 +514,8 @@ jobs:
       # code is part of the gate. Rollback: TEST_GRAPH_PLAN='false' skips it.
       - name: Execute execution plan
         if: env.TEST_GRAPH_PLAN == 'true'
+        env:
+          DB: ${{ steps.baseline.outputs.db }}
         run: |
           set -euo pipefail
           PLAN_DIR=target/test-graph/plan
@@ -515,12 +523,26 @@ jobs:
           mvn -B -q -f tools/test-graph/pom.xml dependency:build-classpath \
             -Dmdep.includeScope=runtime \
             -Dmdep.outputFile="$PWD/$PLAN_DIR/classpath.txt"
+          UNIVERSE=0
+          if [ -n "${DB:-}" ] && [ -f "$DB" ]; then
+            command -v sqlite3 >/dev/null 2>&1 || {
+              echo "!! sqlite3 is required to size the test universe from $DB" >&2
+              exit 1
+            }
+            UNIVERSE="$(sqlite3 "$DB" "SELECT COUNT(DISTINCT name) FROM cov_test")"
+            case "$UNIVERSE" in
+              ''|*[!0-9]*)
+                echo "!! cannot size the test universe from $DB (got '$UNIVERSE')" >&2
+                exit 1 ;;
+            esac
+          fi
           java -cp "tools/test-graph/target/classes:$(cat "$PLAN_DIR/classpath.txt")" \
             org.dspace.testgraph.scheduler.ExecuteCommand \
             --plan "$PLAN_DIR/execution-plan.json" \
             --results "$PLAN_DIR/execution-results.json" \
             --metrics "$PLAN_DIR/execution-metrics.json" \
-            --repo-root "$PWD"
+            --repo-root "$PWD" \
+            --universe "$UNIVERSE"
 
       # always() so the results/metrics of a failed run are still published;
       # this step only uploads files and never runs tests, so it cannot mask

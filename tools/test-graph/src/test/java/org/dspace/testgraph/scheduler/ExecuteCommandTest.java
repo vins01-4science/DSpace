@@ -7,9 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -82,7 +85,8 @@ class ExecuteCommandTest {
         return new String[] {
             "--plan", plan.toString(),
             "--results", results.toString(),
-            "--metrics", metrics.toString()
+            "--metrics", metrics.toString(),
+            "--universe", "4"
         };
     }
 
@@ -109,14 +113,14 @@ class ExecuteCommandTest {
         assertTrue(rows.stream().allMatch(row -> row.state() == ExecutionState.DONE));
 
         MetricsReport report = MetricsReport.fromJson(Files.readString(metrics));
-        assertEquals(2, report.totalTests(), "universe defaults to the plan selection");
+        assertEquals(4, report.totalTests(), "the universe is an explicit input, never the plan");
         assertEquals(2, report.selectedTests());
         assertEquals(2, report.executedTests());
         assertEquals(0, report.skippedTests());
         assertEquals(30L, report.executionDuration());
         assertEquals(15.0, report.averageTestDuration(), 1e-9);
-        assertEquals(1.0, report.mappingCoverage(), 1e-9);
-        assertEquals(100.0, report.selectionPercentage(), 1e-9);
+        assertEquals(0.5, report.mappingCoverage(), 1e-9);
+        assertEquals(50.0, report.selectionPercentage(), 1e-9);
         assertEquals(0.0, report.precision(), 1e-9, "no ground truth -> not evaluated");
         assertEquals(0.0, report.recall(), 1e-9);
         assertEquals(0.0, report.regressionEscapeRate(), 1e-9);
@@ -153,8 +157,9 @@ class ExecuteCommandTest {
         Path results = tmp.resolve("results.json");
         Path metrics = tmp.resolve("metrics.json");
         FakeTestRunner runner = new FakeTestRunner();
+        // Wave 1 (webapp) fails: wave 2 (api) must still be dispatched.
         runner.behavior = task -> task.identities().stream()
-                .map(identity -> identity.testClass().contains("ATest")
+                .map(identity -> identity.testClass().contains("ItemRestIT")
                         ? TestExecutionResult.failed(identity, 7, 42L, "assertion failed")
                         : TestExecutionResult.done(identity, 5L))
                 .toList();
@@ -163,10 +168,17 @@ class ExecuteCommandTest {
 
         assertEquals(ExecuteCommand.EXIT_EXECUTION_FAILED, cli.rc(), cli.err());
         assertEquals(2, runner.tasks.size(), "the later wave still ran after the failure");
+        assertEquals(
+                "org.dspace.a.ATest",
+                runner.tasks.get(1).identities().get(0).testClass(),
+                "the second dispatched wave is the one after the failing wave");
         List<ExecuteCommand.ExecutionResultRow> rows =
                 ExecuteCommand.parseResults(Files.readString(results));
         assertEquals(2, rows.size());
-        ExecuteCommand.ExecutionResultRow failed = rows.get(0);
+        ExecuteCommand.ExecutionResultRow failed = rows.stream()
+                .filter(row -> row.testClass().contains("ItemRestIT"))
+                .findFirst()
+                .orElseThrow();
         assertEquals(ExecutionState.FAILED, failed.state());
         assertEquals(7, failed.exitCode());
         assertEquals(42L, failed.durationMs());
@@ -222,7 +234,9 @@ class ExecuteCommandTest {
         Path metrics = tmp.resolve("metrics.json");
         FakeTestRunner runner = new FakeTestRunner();
 
-        Cli cli = run(runner, args(plan, results, metrics));
+        Cli cli = run(runner, "--plan", plan.toString(),
+                "--results", results.toString(), "--metrics", metrics.toString(),
+                "--universe", "0");
 
         assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
         assertTrue(runner.tasks.isEmpty());
@@ -372,12 +386,168 @@ class ExecuteCommandTest {
                     "--plan", plan.toString(),
                     "--results", tmp.resolve("r.json").toString(),
                     "--metrics", tmp.resolve("m.json").toString(),
-                    "--repo-root", repoRoot.toString()
+                    "--repo-root", repoRoot.toString(),
+                    "--universe", "4"
                 },
                 new PrintStream(new ByteArrayOutputStream()),
                 new PrintStream(new ByteArrayOutputStream()));
 
         assertEquals(ExecuteCommand.EXIT_SUCCESS, rc);
         assertEquals(repoRoot.toAbsolutePath().normalize(), captured.get());
+    }
+
+    @Test
+    void missingUniverseReturnsInvalidInput() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+
+        Cli cli = run(new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString());
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, cli.rc(),
+                "the universe has no safe default: it must never come from the plan");
+        assertTrue(cli.err().contains("--universe"), cli.err());
+        assertFalse(Files.exists(results));
+        assertFalse(Files.exists(metrics));
+    }
+
+    @Test
+    void universeSmallerThanTheSelectionReturnsInvalidInput() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+
+        Cli cli = run(new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "1");
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, cli.rc(),
+                "selected tests cannot exceed the universe");
+        assertTrue(cli.err().contains("totalTestUniverse"), cli.err());
+        assertFalse(Files.exists(results));
+        assertFalse(Files.exists(metrics));
+    }
+
+    @Test
+    void repeatedOptionKeepsTheLastValue() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+
+        Cli cli = run(new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "4",
+                "--universe", "10");
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertEquals(10, MetricsReport.fromJson(Files.readString(metrics)).totalTests());
+    }
+
+    @Test
+    void oversizedPlanReturnsInvalidInput() throws IOException {
+        Path plan = tmp.resolve("huge-plan.json");
+        // Sparse file: one byte past the cap, without allocating the whole size.
+        try (FileChannel channel = FileChannel.open(
+                plan, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+            channel.write(ByteBuffer.wrap(new byte[] {' '}), ExecuteCommand.MAX_PLAN_BYTES);
+        }
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+
+        Cli cli = run(new FakeTestRunner(), args(plan, results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, cli.rc(),
+                "a plan over the cap is invalid input, not an OOM");
+        assertTrue(cli.err().contains("plan is larger than"), cli.err());
+        assertFalse(Files.exists(results));
+        assertFalse(Files.exists(metrics));
+    }
+
+    @Test
+    void metricsWriteFailureLeavesNoResultsFile() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("absent-dir/metrics.json");
+
+        Cli cli = run(new FakeTestRunner(), args(plan, results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, cli.rc());
+        assertFalse(Files.exists(results),
+                "a partially written output pair must never be left behind");
+        assertFalse(Files.exists(metrics));
+    }
+
+    @Test
+    void interruptionStopsRemainingWavesAndUnexecutedIdentitiesAreNotGreen() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.onRun = task -> {
+            if (task.identities().stream()
+                    .anyMatch(identity -> identity.testClass().contains("ItemRestIT"))) {
+                Thread.currentThread().interrupt();
+            }
+        };
+
+        Cli cli;
+        try {
+            cli = run(runner, args(plan, results, metrics));
+        } finally {
+            Thread.interrupted(); // clear the flag for the rest of the suite
+        }
+
+        assertEquals(ExecuteCommand.EXIT_EXECUTION_FAILED, cli.rc(), cli.err());
+        assertEquals(1, runner.tasks.size(), "no wave is dispatched after an interrupt");
+        List<ExecuteCommand.ExecutionResultRow> rows =
+                ExecuteCommand.parseResults(Files.readString(results));
+        assertEquals(2, rows.size(), "every selected identity is still reported");
+        ExecuteCommand.ExecutionResultRow unexecuted = rows.stream()
+                .filter(row -> row.testClass().contains("ATest"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(ExecutionState.FAILED, unexecuted.state(),
+                "a test that never ran is not green");
+        assertTrue(unexecuted.failureMessage().contains("interrupted"),
+                unexecuted.failureMessage());
+        assertEquals(1, MetricsReport.fromJson(Files.readString(metrics)).executedTests());
+    }
+
+    @Test
+    void firstFeedbackDurationFollowsResultOrderNotPlanOrder() throws IOException {
+        // Wave 1 lists the slow test first; the executor returns identities in
+        // its deterministic order, which is the completion order observed here.
+        Path plan = write("plan.json", """
+                {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+                 "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+                 "waves":[
+                   {"id":1,"type":"SINGLE_PASS","tests":[
+                     {"module":"dspace-api","testClass":"org.dspace.ZSlowTest",
+                      "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                     {"module":"dspace-api","testClass":"org.dspace.AFastTest",
+                      "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+                """.formatted(INDEX_VERSION));
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.behavior = task -> task.identities().stream()
+                .map(identity -> TestExecutionResult.done(
+                        identity, identity.testClass().contains("ZSlow") ? 100L : 7L))
+                .toList();
+
+        Cli cli = run(runner, args(plan, results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        MetricsReport report = MetricsReport.fromJson(Files.readString(metrics));
+        assertEquals(7L, report.firstFeedbackDuration(),
+                "first feedback is the first completed result, not the first plan row");
+        assertEquals(107L, report.executionDuration());
     }
 }
