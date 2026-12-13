@@ -1,0 +1,226 @@
+# Shadow Validation (PR) - compares the selective plan against the full suite.
+#
+# This workflow is the live half of M5 shadow validation
+# (tools/test-graph/docs/VALIDATION-PROTOCOL.md). It is an ARTIFACT-ONLY job: it
+# is never a required check and every job is continue-on-error, so a failure
+# here can never block a pull request.
+#
+# Gating (decision body below):
+#   * the `shadow` label forces a run;
+#   * the SHADOW_VALIDATION repository variable forces a run;
+#   * otherwise a deterministic sample runs: PR number % 100 < 10.
+# The sample rate is 10%, the pre-registered rate of the validation protocol
+# (section 8). The sample is systematic and closed: a rerun replays the same
+# PRs, and the rate is never widened to catch up.
+#
+# The full reference suite runs in this job with an explicit 360-minute
+# timeout; the selective plan/results come from the latest Test Affected (PR)
+# run of the same PR head. The report is published as an artifact.
+name: Shadow Validation (PR)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read   # checkout
+  actions: read    # download the selective plan/results artifacts
+
+jobs:
+  decide:
+    name: Shadow sample
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      run: ${{ steps.decision.outputs.run }}
+    steps:
+      - name: Decide whether to replay this PR
+        id: decision
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          SAMPLE_RATE: '10'
+          FORCE_SHADOW: ${{ vars.SHADOW_VALIDATION || 'false' }}
+        run: |
+          # >>> SHADOW: decision body
+          LABELED=false
+          case ",${PR_LABELS}," in
+            *,shadow,*) LABELED=true ;;
+          esac
+          NUMBER="${PR_NUMBER:-0}"
+          case "$NUMBER" in
+            ''|*[!0-9]*) NUMBER=0 ;;
+          esac
+          SAMPLED=false
+          if [ $((NUMBER % 100)) -lt "$SAMPLE_RATE" ]; then
+            SAMPLED=true
+          fi
+          if [ "$LABELED" = "true" ] || [ "$FORCE_SHADOW" = "true" ] \
+             || [ "$SAMPLED" = "true" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+          # <<< SHADOW: decision body
+
+  shadow:
+    name: Shadow replay
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    # Fail-open: the outcome of this job never reaches the PR.
+    continue-on-error: true
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Install JDK 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          java-version: 21
+          distribution: 'temurin'
+          cache: 'maven'
+
+      # Best effort: when the PR has no execution-results artifact (plan flag
+      # off, no Test Affected run, artifact expired) the replay is skipped and
+      # nothing else runs.
+      - name: Download selective plan and results
+        id: selective
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          mkdir -p target/test-graph/selective
+          RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" \
+            --workflow test-affected.yml --branch "$HEAD_REF" --limit 20 \
+            --json databaseId,headSha \
+            --jq "[.[] | select(.headSha == \"$HEAD_SHA\")][0].databaseId" \
+            2>/dev/null || true)"
+          if [ -n "$RUN_ID" ]; then
+            gh run download "$RUN_ID" -n execution-results \
+              -D target/test-graph/selective || true
+            gh run download "$RUN_ID" -n execution-plan \
+              -D target/test-graph/selective || true
+          fi
+          if [ -f target/test-graph/selective/execution-results.json ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "No selective execution results for this PR: shadow replay skipped."
+          fi
+
+      # The ground truth: the same full-reactor invocation the PR gate runs, so
+      # selective and reference results are comparable. A failure here is
+      # expected (it is the signal) and never stops the report.
+      - name: Run full reference suite
+        if: steps.selective.outputs.available == 'true'
+        timeout-minutes: 360
+        continue-on-error: true
+        run: |
+          mvn -B -V install -P-assembly \
+            -DskipUnitTests=false -DskipIntegrationTests=false \
+            -DfailIfNoTests=false
+
+      # Normalizes Surefire/Failsafe XML into the ExecuteCommand results
+      # schema, so the full reference is consumed exactly like the selective
+      # artifact. Best effort: a truncated reactor still yields the reports
+      # that did run.
+      - name: Record full reference results
+        if: steps.selective.outputs.available == 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p target/test-graph/shadow
+          python3 - <<'PY'
+          import glob, json, xml.etree.ElementTree as ET
+
+          RANK = {"DONE": 0, "SKIPPED": 1, "FAILED": 2}
+          states, messages, durations = {}, {}, {}
+          paths = (glob.glob("**/target/surefire-reports/TEST-*.xml", recursive=True)
+                   + glob.glob("**/target/failsafe-reports/TEST-*.xml", recursive=True))
+          for path in sorted(paths):
+              module = path.split("/target/")[0]
+              try:
+                  root = ET.parse(path).getroot()
+              except ET.ParseError:
+                  continue
+              for case in root.iter("testcase"):
+                  cls = case.get("classname") or root.get("name")
+                  if not cls:
+                      continue
+                  key = (module, cls)
+                  failure = case.find("failure")
+                  error = case.find("error")
+                  skipped = case.find("skipped") is not None
+                  state = "FAILED" if failure is not None or error is not None else (
+                      "SKIPPED" if skipped else "DONE")
+                  if RANK[state] > RANK[states.get(key, "DONE")]:
+                      states[key] = state
+                  if failure is not None or error is not None:
+                      node = failure if failure is not None else error
+                      text = (node.get("message") or node.text or "failed").strip()
+                      messages[key] = text.splitlines()[0][:300] or "failed"
+                  try:
+                      durations[key] = durations.get(key, 0) \
+                          + int(float(case.get("time") or 0) * 1000)
+                  except ValueError:
+                      pass
+          rows = [{"module": module, "testClass": cls,
+                   "state": states[(module, cls)],
+                   "exitCode": 1 if states[(module, cls)] == "FAILED" else 0,
+                   "durationMs": durations.get((module, cls), 0),
+                   "failureMessage": messages.get((module, cls))
+                       if states[(module, cls)] == "FAILED" else None}
+                  for module, cls in sorted(states)]
+          with open("target/test-graph/shadow/full-results.json", "w") as out:
+              json.dump(rows, out, indent=2)
+          print(f"{len(rows)} full-reference result rows")
+          PY
+
+      # Rerun evidence is optional: when a rerun-results.json file exists it is
+      # passed to the report, otherwise flaky failures stay in the bound. The
+      # exit code is surfaced in the log and the summary, never as a PR block.
+      - name: Shadow report
+        if: steps.selective.outputs.available == 'true'
+        continue-on-error: true
+        run: |
+          SHADOW_DIR=target/test-graph/shadow
+          mvn -B -q -f tools/test-graph/pom.xml -Dmaven.test.skip=true package
+          mvn -B -q -f tools/test-graph/pom.xml dependency:build-classpath \
+            -Dmdep.includeScope=runtime \
+            -Dmdep.outputFile="$PWD/$SHADOW_DIR/classpath.txt"
+          RERUN_ARGS=()
+          if [ -f "$SHADOW_DIR/rerun-results.json" ]; then
+            RERUN_ARGS=(--rerun "$SHADOW_DIR/rerun-results.json")
+          fi
+          rc=0
+          java -cp "tools/test-graph/target/classes:$(cat "$SHADOW_DIR/classpath.txt")" \
+            org.dspace.testgraph.scheduler.ShadowReportCommand \
+            --selective target/test-graph/selective/execution-results.json \
+            --full "$SHADOW_DIR/full-results.json" \
+            --commit "${{ github.event.pull_request.head.sha }}" \
+            "${RERUN_ARGS[@]}" \
+            --out "$SHADOW_DIR/shadow-report.json" \
+            --summary "$SHADOW_DIR/shadow-summary.txt" || rc=$?
+          cat "$SHADOW_DIR/shadow-summary.txt" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          echo "ShadowReportCommand exit code: $rc (1 = unexplained false negatives)"
+          exit "$rc"
+
+      - name: Upload shadow report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: shadow-validation-report
+          path: |
+            target/test-graph/shadow/shadow-report.json
+            target/test-graph/shadow/shadow-summary.txt
+            target/test-graph/selective/execution-plan.json
+          if-no-files-found: warn
+          retention-days: 14
