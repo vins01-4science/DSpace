@@ -39,6 +39,8 @@ import java.util.Optional;
  * statement, so a concurrent commit cannot produce a mixed snapshot; SQLite's
  * own locking (with the configured busy timeout) still governs writes.
  * Instances must be closed with {@link #close()}.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class TestHistoryRepository implements AutoCloseable {
 

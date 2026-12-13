@@ -11,6 +11,8 @@ import java.util.Objects;
  * without historical duration (or with a suspiciously small one) must not get
  * an infinite or NaN priority. Probability and impact are clamped into
  * {@code [0, 1]}; NaN is rejected. Higher priority sorts first.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class PriorityCalculator {
 

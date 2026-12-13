@@ -25,6 +25,8 @@ import java.util.Objects;
  * explicitly instead of inferring it from {@code lastFailure.equals(lastExecution)}
  * because two executions can share a millisecond: a failure followed by a pass
  * in the same millisecond would otherwise look like a fresh failure.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record TestHistory(
         String module,

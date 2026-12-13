@@ -10,6 +10,8 @@ import java.util.Objects;
  * class names are not unique across modules and must not be used as plan keys.
  * The test type is an execution attribute of {@link ExecutionCandidate}, not
  * part of identity.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record TestIdentity(
         String module,

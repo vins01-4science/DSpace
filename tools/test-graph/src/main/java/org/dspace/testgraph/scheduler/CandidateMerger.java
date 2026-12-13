@@ -13,6 +13,8 @@ import java.util.Map;
  * observed state is never downgraded (see {@link ExecutionState#merge}), and
  * candidates first seen in a later wave are only ever added as
  * {@link ExecutionState#PENDING}.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class CandidateMerger {
 

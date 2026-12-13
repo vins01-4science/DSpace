@@ -5,6 +5,8 @@ import java.util.Objects;
 
 /**
  * A candidate together with its current {@link ExecutionState}.
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record ScheduledCandidate(
         ExecutionCandidate candidate,

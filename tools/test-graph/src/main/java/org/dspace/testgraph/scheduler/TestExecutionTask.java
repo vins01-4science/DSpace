@@ -12,6 +12,8 @@ import java.util.Objects;
  * classes: the executor creates one task per group, using the group's first
  * candidate in deterministic order as the task identity, and projects the
  * verdict onto every identity of the group.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record TestExecutionTask(
         TestIdentity identity,

@@ -26,6 +26,8 @@ import java.util.Objects;
  * and flagging it would hide that. A test that always passes is not flaky
  * either. Fewer than {@link Config#minExecutions()} completed executions is
  * never enough evidence. Every verdict carries human-readable reasons.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class FlakyTestAnalyzer {
 

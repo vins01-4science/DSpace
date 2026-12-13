@@ -8,6 +8,8 @@ package org.dspace.testgraph.scheduler;
  * non-negative with a positive total; {@link RiskScorer} divides by the total,
  * so a custom weight set keeps the score in {@code [0, 1]} regardless of scale.
  * The model is configurable by design: it is a heuristic, not a constant.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record RiskWeights(
         double directImpact,

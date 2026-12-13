@@ -11,6 +11,8 @@ import java.util.Objects;
  * {@link #NO_EXIT_CODE} when no process was started (for example because the
  * runner threw). {@code failureMessage} is the failure detail for
  * {@link ExecutionState#FAILED} and {@code null} otherwise.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record TestExecutionResult(
         TestIdentity identity,

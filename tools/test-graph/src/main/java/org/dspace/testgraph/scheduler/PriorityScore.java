@@ -9,6 +9,8 @@ import java.util.Objects;
  * first, ties broken by {@link TestIdentity} so ordering is deterministic.
  * The recorded {@code priority} is the value used for ordering; the inputs are
  * kept so a ranking can be explained.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record PriorityScore(
         TestIdentity identity,

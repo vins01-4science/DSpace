@@ -11,6 +11,8 @@ import java.util.Objects;
  * runtime metadata: they are excluded from canonical JSON and from
  * {@link #equals(Object)} so that two plans generated from identical inputs and
  * index compare equal.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record ExecutionPlan(
         @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String planId,

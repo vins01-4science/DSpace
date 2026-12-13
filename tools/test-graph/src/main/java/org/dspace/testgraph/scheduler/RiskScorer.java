@@ -15,6 +15,8 @@ import java.util.Objects;
  * and {@value #DEFAULT_FAILURE_FREQUENCY} for F) instead of zero, so an
  * impacted test with no history is not pushed below known-clean tests and is
  * never excluded.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class RiskScorer {
 

@@ -35,6 +35,8 @@ import java.util.TreeMap;
  * the group would be reported DONE even though the class did not execute. Until
  * per-class Surefire/Failsafe report parsing exists, a group success must not be
  * read as proof that each member ran.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class WaveExecutor implements WaveDispatcher {
 

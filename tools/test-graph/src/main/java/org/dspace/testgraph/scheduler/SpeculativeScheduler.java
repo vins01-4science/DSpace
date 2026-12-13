@@ -38,6 +38,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>All observations are kept, so {@link #failures()} exposes every failure at
  * the end. An interrupt stops dispatching further groups (the current group is
  * recorded as FAILED and later groups stay PENDING for a later drain).</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class SpeculativeScheduler {
 

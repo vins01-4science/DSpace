@@ -16,6 +16,8 @@ import java.util.Map;
  *
  * <p>{@link #build()} runs {@link PlanValidator}, so a malformed
  * {@code indexVersion} or a missing commit is rejected here.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class ExecutionPlanBuilder {
 

@@ -22,6 +22,8 @@ import java.util.regex.Pattern;
  *   <li>unique candidate identity {@code (module, testClass)} across the whole
  *       plan, including across waves.</li>
  * </ul>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public class PlanValidator {
 

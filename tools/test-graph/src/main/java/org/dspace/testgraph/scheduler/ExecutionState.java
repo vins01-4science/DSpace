@@ -17,6 +17,8 @@ package org.dspace.testgraph.scheduler;
  *       terminal result is replaced, and it never turns a success into a
  *       failure or hides one.</li>
  * </ul>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public enum ExecutionState {
     PENDING(0),

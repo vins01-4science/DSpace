@@ -9,6 +9,8 @@ package org.dspace.testgraph.scheduler;
  *
  * <p>{@link #severity()} orders reasons from least to most conservative and is
  * used when duplicate candidates are merged.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public enum ImpactReason {
     DIRECT_CLASS_CHANGE(ImpactCategory.DIRECT, 3),

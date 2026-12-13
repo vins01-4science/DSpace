@@ -7,6 +7,8 @@ import java.util.List;
  *
  * <p>Phase 1 stays single-pass: one invocation per module and test type, with
  * the test filters derived from the plan (never the other way round).</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public class MavenRunnerAdapter {
 

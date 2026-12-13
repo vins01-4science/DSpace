@@ -15,6 +15,8 @@ import java.util.Objects;
  * <p>{@code executedAt} is persisted at millisecond precision (SQLite stores
  * epoch milliseconds), so values must be compared at that precision after a
  * round trip.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record TestExecution(
         String executionId,

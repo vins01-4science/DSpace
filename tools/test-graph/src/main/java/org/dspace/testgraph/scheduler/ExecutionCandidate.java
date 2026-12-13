@@ -11,6 +11,8 @@ import java.util.Objects;
  * metadata. Phase 1 carries them but makes no ordering claim based on them
  * (SPEC §4.4); {@link #DETERMINISTIC_ORDER} uses them only as tie-breakers so
  * that the sort is total and {@code compare == 0} implies {@link #equals(Object)}.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record ExecutionCandidate(
         String module,

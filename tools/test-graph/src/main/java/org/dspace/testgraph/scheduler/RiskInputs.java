@@ -21,6 +21,8 @@ package org.dspace.testgraph.scheduler;
  * <p>Every input is clamped into {@code [0, 1]}: {@code -1} becomes {@code 0},
  * {@code 2} becomes {@code 1}, infinities clamp to the nearest bound. NaN is a
  * programming error and is rejected, because it has no meaningful ordering.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record RiskInputs(
         double directImpact,

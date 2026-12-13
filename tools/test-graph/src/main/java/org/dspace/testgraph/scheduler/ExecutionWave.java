@@ -9,6 +9,8 @@ import java.util.Objects;
  *
  * <p>Candidates are kept sorted by {@link ExecutionCandidate#DETERMINISTIC_ORDER}
  * and the list is immutable. Wave ids are ordered by {@link PlanValidator}.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public record ExecutionWave(
         int id,

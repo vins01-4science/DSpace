@@ -14,6 +14,8 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
  * sorted by key, so identical inputs produce byte-identical output. Runtime
  * metadata ({@code planId}, {@code createdAt}) is accepted on input but
  * excluded from the canonical form by the model.</p>
+ *
+ * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public class PlanSerializer {
 
