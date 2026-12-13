@@ -481,6 +481,175 @@ STUB
   fi
 }
 
+# ---------------------------------------------------------------------------
+# AC01 (MF-06) - flag-off compatibility
+# Extracts the legacy decision body from test-affected.yml and proves that
+#   * it never reads the M6 plan flag/artifact (flag off => nothing changes),
+#   * every legacy arm still picks the same Maven invocation as before,
+#   * affected.sh keeps its four-file output contract, and
+#   * the plan steps are gated by TEST_GRAPH_PLAN (default 'false').
+# Network-free: stub `mvn`, local git fixtures only.
+# ---------------------------------------------------------------------------
+extract_decision_body() {
+  awk '
+    /# >>> AC01: legacy decision body/ { f=1; next }
+    /# <<< AC01: legacy decision body/ { exit }
+    f { print }
+  ' "$AFFECTED_YML"
+}
+
+ac01() {
+  local ok=1 body d d2 out rc base head head2 got
+  body="$(extract_decision_body)"
+  if [ -z "$body" ]; then fail "AC01 could not extract the legacy decision body"; return; fi
+  if printf '%s\n' "$body" | grep -qE 'TEST_GRAPH_PLAN|execution-plan|PlanCommand'; then
+    echo "  AC01 legacy decision body references the M6 plan"; ok=0
+  fi
+  printf '%s\n' "$body" | bash -n || { echo "  AC01 decision body is not valid bash"; ok=0; }
+
+  d="$(newtmp)"
+  mkdir -p "$d/dspace-api/target" "$d/target/test-graph/affected"
+  printf '<project/>\n' > "$d/dspace-api/pom.xml"
+  printf 'reflection probe\n' > "$d/target/test-graph/affected/force_full"
+
+  arm() { # $1=baseline $2=force_full $3=ut $4=it $5=changed
+    ( cd "$d" || exit 1
+      mvn() { printf 'MVN %s\n' "$*"; }
+      BASELINE_FOUND="$1" FORCE_FULL="$2" UT_CSV="$3" IT_CSV="$4" CHANGED="$5"
+      . "$TG/pipeline-lib.sh"
+      eval "$body" )
+  }
+  expect() { # $1=label $2=fixed text $3=output
+    printf '%s\n' "$3" | grep -qF -- "$2" || { echo "  AC01 $1: missing '$2'"; ok=0; }
+  }
+
+  # 1) no baseline -> full suite.
+  out="$(arm false false "" "" "dspace-api/pom.xml" 2>&1)"; rc=$?
+  expect "no-baseline" "No baseline impact-index found" "$out"
+  expect "no-baseline" "MVN -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false" "$out"
+
+  # 2) blast-radius path -> full suite.
+  out="$(arm true false "" "" "dspace-api/pom.xml" 2>&1)"
+  expect "blast" "High-blast-radius change" "$out"
+  expect "blast" "-DskipUnitTests=false -DskipIntegrationTests=false" "$out"
+
+  # 3) reflection marker -> full suite, marker printed.
+  out="$(arm true true "" "" "docs/x.md" 2>&1)"
+  expect "force-full" "Reflection safety net" "$out"
+  expect "force-full" "reflection probe" "$out"
+
+  # 4) UT + IT -> both filters.
+  out="$(arm true false "FooTest" "FooIT" "dspace-api/src/main/java/X.java" 2>&1)"
+  expect "ut+it" "Running UT FooTest + IT FooIT" "$out"
+  expect "ut+it" "-Dtest=FooTest -DskipIntegrationTests=false -Dit.test=FooIT" "$out"
+
+  # 5) UT only.
+  out="$(arm true false "FooTest" "" "dspace-api/src/main/java/X.java" 2>&1)"
+  expect "ut" "Running UT FooTest" "$out"
+  expect "ut" "-Dtest=FooTest -DskipIntegrationTests=true" "$out"
+
+  # 6) IT only.
+  out="$(arm true false "" "FooIT" "dspace-api/src/main/java/X.java" 2>&1)"
+  expect "it" "Running IT FooIT" "$out"
+  expect "it" "-Dit.test=FooIT -DskipUnitTests=true" "$out"
+
+  # 7) docs only -> green exit, no Maven run.
+  out="$(arm true false "" "" "docs/x.md" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'Nothing to test (docs-only change)' \
+     && ! printf '%s' "$out" | grep -q '^MVN'; then
+    :
+  else
+    echo "  AC01 docs-only arm wrong (rc=$rc): $out"; ok=0
+  fi
+
+  # 8) unclassified non-doc, no module -> full suite.
+  out="$(arm true false "" "" "libfoo/data.sql" 2>&1)"
+  expect "unclassified" "Unclassified non-doc change" "$out"
+  expect "unclassified" "-DskipUnitTests=false -DskipIntegrationTests=false" "$out"
+
+  # 9) touched module with empty selection -> module suites.
+  out="$(arm true false "" "" "dspace-api/src/main/java/X.java" 2>&1)"
+  expect "module" "Falling back to full suites (UT + IT) of modules: dspace-api" "$out"
+  expect "module" "-DskipUnitTests=true -DskipIntegrationTests=true" "$out"
+  expect "module" "-pl dspace-api" "$out"
+
+  # 10) affected.sh output contract: ut.csv/it.csv/ut-fqcn.csv/it-fqcn.csv.
+  d2="$(newtmp)"
+  mkdir -p "$d2/tools/test-graph"
+  cp "$TG/affected.sh" "$d2/tools/test-graph/affected.sh"
+  cat > "$d2/tools/test-graph/run.sh" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+  chmod +x "$d2/tools/test-graph/run.sh"
+  (
+    cd "$d2" || exit 1
+    git init -q .
+    git config user.email t@t.t; git config user.name t
+    mkdir -p dspace-api/src/test/java/org/dspace/impact
+    printf 'base\n' > dspace-api/README
+    git add -A && git commit -qm base
+    base="$(git rev-parse HEAD)"
+    printf 'package org.dspace.impact;\npublic class NewFeatureTest {}\n' \
+      > dspace-api/src/test/java/org/dspace/impact/NewFeatureTest.java
+    printf 'package org.dspace.impact;\npublic class FooIT {}\n' \
+      > dspace-api/src/test/java/org/dspace/impact/FooIT.java
+    git add -A && git commit -qm add
+    head="$(git rev-parse HEAD)"
+    bash tools/test-graph/affected.sh --db /dev/null --base "$base" --head "$head" \
+      --out "$d2/out" >/dev/null 2>&1
+    printf 'docs\n' > docs.md
+    git add -A && git commit -qm docs
+    head2="$(git rev-parse HEAD)"
+    bash tools/test-graph/affected.sh --db /dev/null --base "$head" --head "$head2" \
+      --out "$d2/out-empty" >/dev/null 2>&1
+  ) || { fail "AC01 affected.sh contract fixture crashed"; return; }
+
+  got="$(cat "$d2/out/ut.csv" 2>/dev/null || true)"
+  [ "$got" = "NewFeatureTest" ] || { echo "  AC01 ut.csv='$got'"; ok=0; }
+  got="$(cat "$d2/out/it.csv" 2>/dev/null || true)"
+  [ "$got" = "FooIT" ] || { echo "  AC01 it.csv='$got'"; ok=0; }
+  got="$(cat "$d2/out/ut-fqcn.csv" 2>/dev/null || true)"
+  [ "$got" = "org.dspace.impact.NewFeatureTest" ] || { echo "  AC01 ut-fqcn.csv='$got'"; ok=0; }
+  got="$(cat "$d2/out/it-fqcn.csv" 2>/dev/null || true)"
+  [ "$got" = "org.dspace.impact.FooIT" ] || { echo "  AC01 it-fqcn.csv='$got'"; ok=0; }
+  for f in ut.csv it.csv ut-fqcn.csv it-fqcn.csv; do
+    if [ -f "$d2/out-empty/$f" ] && [ ! -s "$d2/out-empty/$f" ]; then :; else
+      echo "  AC01 empty selection: $f missing or non-empty"; ok=0
+    fi
+  done
+
+  # 11) flag default and gating (also validates the workflow YAML parses).
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$AFFECTED_YML" <<'PY' || { echo "  AC01 flag gating wrong"; ok=0; }
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+job = doc['jobs']['affected-tests']
+assert (job.get('env') or {}).get('TEST_GRAPH_PLAN') == 'false', 'flag default must be false'
+plan = [s for s in job['steps']
+        if 'execution-plan.json' in (s.get('run') or '')
+        or 'execution-plan' in str((s.get('with') or {}).get('path', ''))]
+assert len(plan) == 2, f'expected 2 plan steps, found {len(plan)}'
+for s in plan:
+    assert s.get('if') == "env.TEST_GRAPH_PLAN == 'true'", f"ungated plan step: {s.get('name')}"
+PY
+  else
+    echo "  AC01 YAML gating probe skipped (python3 absent)"
+    grep -qF "TEST_GRAPH_PLAN: 'false'" "$AFFECTED_YML" \
+      || { echo "  AC01 flag default missing"; ok=0; }
+    [ "$(grep -cF "if: env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML")" -eq 2 ] \
+      || { echo "  AC01 plan steps are not exactly the two flag-gated ones"; ok=0; }
+  fi
+
+  # 12) the scripts this contract lives in stay syntactically valid.
+  for s in "$TG/affected.sh" "$TG/run.sh" "$ROOT/tools/test-graph/tests/run-local-checks.sh"; do
+    bash -n "$s" || { echo "  AC01 bash -n failed: $s"; ok=0; }
+  done
+
+  if [ "$ok" -eq 1 ]; then pass "AC01 flag-off legacy arms and affected.sh contract unchanged"
+  else fail "AC01 compatibility"; fi
+}
+
 f3
 f5
 f6
@@ -489,6 +658,7 @@ s5
 s4
 s10
 s9
+ac01
 r0( ) {
   local tg="$TG/TestGraph.java" af="$TG/affected.sh"
   local m="$ROOT/.github/workflows/merge-patch.yml" t="$AFFECTED_YML" ok=1
