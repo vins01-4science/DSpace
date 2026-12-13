@@ -1,0 +1,275 @@
+# Test-Graph Baseline (M0)
+
+Frozen snapshot of the existing selective-test infrastructure, taken before any
+scheduler change.
+
+- **Branch:** `task/test-class-graph-phase0`
+- **Commit:** `3faa5f1e7b5` (2026-09-14)
+- **Purpose:** satisfy M0 of `PLAN.md`; every later milestone builds on this.
+- **Method:** source inspection of `tools/test-graph/`, `dspace-test-trace/`,
+  `pom.xml` and `.github/workflows/`; test-class counts measured with
+  `split-tests.sh` on this checkout.
+
+## 1. Components and responsibilities
+
+| Component | Responsibility | Size |
+| --- | --- | --- |
+| `tools/test-graph/TestGraph.java` | Single-file tool: static graph, reflection sites, config refs, index build, impact query, line refine, validate, aggregate | 2,580 lines |
+| `tools/test-graph/run.sh` | Resolves JaCoCo core, ASM (+ tree/commons), SQLite JDBC from `~/.m2`; runs `TestGraph.java` | 34 lines |
+| `tools/test-graph/affected.sh` | Turns a git diff into `ut.csv` / `it.csv` (+ `force_full` marker) | 241 lines |
+| `tools/test-graph/phase-all.sh` | Sequential repo-wide index build (all modules) + aggregate | 96 lines |
+| `tools/test-graph/phase-module.sh` | One module + one shard (or explicit test subset) → partial index | 178 lines |
+| `tools/test-graph/split-tests.sh` | Enumerates test classes, classifies UT/IT, writes round-robin shards | 103 lines |
+| `tools/test-graph/pipeline-lib.sh` | Shared `jacoco_version`, `BLAST_RE`, `INERT_RE` | 33 lines |
+| `tools/test-graph/tests/run-local-checks.sh` | Network-free regression harness for pipeline fixes | ~1,023 lines |
+| `dspace-test-trace` | JUnit Platform listener `PerTestCoverage`: per-test JaCoCo dump via JMX | 166-line listener |
+| `pom.xml` profile `test-class-graph` | Attaches JaCoCo agent (`output=none,jmx=true`) to Surefire and Failsafe; adds listener + JUnit Platform launcher | POM |
+
+`TestGraph` commands: `static`, `reflection`, `reflection-resolve`, `config`,
+`build`, `refine`, `impacted`, `validate`, `aggregate`.
+
+`dspace-test-trace` writes `target/per-test/<Class>.<method>__<N>.exec`. The
+invocation suffix is deterministic across builds, so merge-patch unions the same
+key instead of growing the index. Without the JaCoCo agent the listener is a
+no-op.
+
+## 2. Current data flow
+
+### Index maintenance (weekly / per merge)
+
+```text
+mvn -Ptest-class-graph test|verify
+  └─ JaCoCo agent + PerTestCoverage listener
+       └─ target/per-test/<Class>.<method>__N.exec
+            └─ TestGraph build  (+ static edges + config refs)
+                 └─ <module>/target/test-graph/impact-index.sqlite (partial)
+                      └─ TestGraph aggregate
+                           └─ root-index.sqlite + built-from.txt
+                                └─ GitHub artifact `impact-index`
+```
+
+### PR selection (per pull request)
+
+```text
+git diff base...head (ADMRT, no renames)
+  └─ affected.sh
+       ├─ changed Java  → refine --diff (line-level) + reflection-resolve + impacted --bean
+       ├─ cfg/properties/yml → impacted --configfile
+       ├─ Spring XML    → impacted --beanfile
+       └─ other XML     → refine --configfile (degrades to impacted)
+            └─ ut.csv / it.csv / force_full
+                 └─ mvn -Dtest=<ut> -Dit.test=<it>   (or fallback arm)
+```
+
+## 3. SQLite schema (current)
+
+Created in `TestGraph.java` (`build` and `aggregate`). There is **no schema
+version column or `PRAGMA user_version`**; `meta` only holds
+`reflection_model=1`.
+
+| Table | Columns | Purpose |
+| --- | --- | --- |
+| `cov_test` | `id INTEGER PK`, `name TEXT` | Test identity (`Class.method__N` or class) |
+| `cov_class` | `id INTEGER PK`, `name TEXT` | Covered class identity |
+| `cov_data` | `class_id INTEGER PK`, `blob BLOB` | Deflated, delta-encoded per-class line coverage per test |
+| `class_refs` | `from_c`, `to_c`, `kind` | Static class→class edges (ASM) |
+| `property_refs` | `from_c`, `key`, `kind` | Class→property references |
+| `bean_refs` | `from_c`, `ref`, `kind` | Class→Spring bean references |
+| `config_keys` | `file`, `key` | Config file→property keys |
+| `bean_decls` | `file`, `bean_type`, `bean_id` | Spring bean declarations |
+| `property_impact` | `key`, `test` | Property→test impact |
+| `config_consumers` | `file`, `class` | Curated XML config→consumer class map |
+| `reflection_sites` | `owner`, `kind`, `target` | Reflection/ServiceLoader sites (added when present) |
+| `meta` | `k TEXT PK`, `v TEXT` | `reflection_model=1` |
+
+Compatibility is structural: `reflection-resolve` exits `3` when
+`reflection_sites` is absent, which forces the full reactor. Any other schema
+drift is undetected.
+
+`cov_data` encoding (from `README.md`): `repeat { varint(testId-lastTestId);
+varint(nLines); nLines × varint(line-prevLine) }`, then deflate. `impact`
+(class→tests) is derived at query time by reverse BFS over `class_refs`; it is
+not stored.
+
+## 4. Workflow execution matrix
+
+| Workflow | Trigger | Jobs | Publishes | Role |
+| --- | --- | --- | --- | --- |
+| `impact-index.yml` | weekly schedule (Mon 03:00 UTC), `workflow_dispatch` | `plan` → `assemble` → `build` (matrix module×shard) → `merge` | `impact-index` artifact (90-day retention) | Full baseline rebuild |
+| `merge-patch.yml` | push to `main` or `task/test-class-graph-phase0`, `workflow_dispatch` | `patch` | updated `impact-index` artifact | Incremental baseline update |
+| `test-affected.yml` | `pull_request` | `affected-tests` (timeout 360 min) | `affected-tests` artifact (14 days) | PR gate |
+| `build.yml` | weekly schedule, `workflow_dispatch` | `tests` matrix (Unit / Integration, JDK 21, rerun flaky ×2) + `codecov` | Surefire/Failsafe + coverage artifacts | Legacy full build, not the PR gate |
+| `tooling-checks.yml` | `pull_request`, push | shell syntax, workflow YAML parse, `run-local-checks.sh` | — | Tooling regression gate |
+| `gate-integrity.yml` | `pull_request_target` (opened, synchronize, reopened, edited) | `gate-integrity` (timeout 5 min) | — | Rejects PRs that modify the test pipeline/gate itself; runs from the base branch and never executes PR code |
+
+Shard counts in `impact-index.yml`: `dspace-api` 6, `dspace-server-webapp` 8,
+`dspace-oai` 2, all other modules 1.
+
+### `impact-index.yml`
+
+- `build` cells run `phase-module.sh`; `fail-fast: false`; a shard's test
+  failure does not fail the job (partial index is still produced).
+- Uses `mvn -o -B` after `assemble` warms the Maven cache.
+- `merge` runs `aggregate`, validates, records the source commit, uploads.
+
+### `merge-patch.yml`
+
+- Downloads the newest baseline (full or previous patch), reads
+  `built-from.txt`.
+- Exits early (keeping the prior baseline) when `built-from.txt` is missing or
+  equals the pushed SHA.
+- Runs `affected.sh` for `<built-from>...HEAD`, then only those tests under
+  `test-class-graph`.
+- Builds per-module delta partials with `phase-module.sh --skip-tests`, then
+  `aggregate --db baseline --db2 delta...` (conservative union). On a
+  blast/full-reactor run (`prune=1`) the fresh deltas are the complete index:
+  the prior baseline is not merged and stale test keys are pruned against the
+  compiled `test-classes`; a narrowed run always merges onto the baseline.
+- A failing affected test logs `!!` and then **fails the job** (`exit 1` in the
+  run step). The delta build, aggregate, validation, `built-from.txt` update and
+  artifact upload are skipped, so the previous baseline stays in place. The
+  workflow's own header comment (lines 18–20) still says failures are
+  "coverage loss, not merge blockers"; that comment is stale and the code is
+  authoritative. Merging coverage after a failed test run would contradict
+  SPEC §10 ("index maintenance must remain separate from functional test
+  success"; a successful index update must never turn a failed test run into a
+  green gate). The executed behavior honors §10.
+
+### `test-affected.yml` (fallback arms, in order)
+
+1. No baseline index → full reactor UT+IT (`install -P-assembly`).
+2. `BLAST_RE` match (`pom.xml`, `dspace/config/`, `dspace-test-trace/`, `src/`,
+   `.github/`, `.mvn/`, `tools/`, Dockerfile/docker-compose, `checkstyle.xml`) →
+   full reactor UT+IT.
+3. `force_full` (unresolvable reflection) → full reactor UT+IT.
+4. UT and IT selected → `-Dtest=<ut> -Dit.test=<it>`.
+5. UT only → `-Dtest=<ut>`, IT skipped.
+6. IT only → `-Dit.test=<it>`, UT skipped.
+7. Empty selection:
+   - docs-only (`INERT_RE`) → exit 0;
+   - unclassified non-doc file → full reactor;
+   - otherwise install reactor, then full UT+IT suites of touched modules.
+
+Backstops: zero Surefire/Failsafe reports → fail; every named selected class
+must have a `TEST-<fqcn>.xml` report → fail.
+
+Baseline lookup tries the PR base branch first, then `main`, across
+`impact-index.yml` and `merge-patch.yml`, choosing the newest run that actually
+carries the artifact.
+
+## 5. Existing contracts to preserve
+
+- **`affected.sh` output:** `ut.csv`, `it.csv` (comma-separated simple class
+  names), optional `force_full`; non-zero exit on tool errors, bad output lines,
+  or unreadable diff. UT/IT classification is by simple class name
+  (`IT*`, `*IT`, `*ITCase` → IT).
+- **`phase-module.sh`:** tests run before `static`/`reflection`/`config`/`build`
+  (compiled classes must exist); test failures are recorded but never abort the
+  index build; a run that should produce `.exec` files but produces none exits
+  non-zero; `--skip-tests` reuses existing execs for delta builds.
+- **`split-tests.sh`:** mirrors Surefire/Failsafe default includes; skips inner
+  and `Abstract*` classes; fails when an annotation-bearing class matches
+  neither include pattern.
+- **`aggregate`:** unions coverage and never drops rows by default; global
+  test/class namespace is deduplicated. Exception: with `--test-classes` it
+  prunes test keys whose compiled class no longer exists (G6, used by
+  merge-patch on full-reactor runs), so stale rows can be dropped by design.
+- **Maven filtering:** `-DskipUnitTests=false` + `-Dtest=`; 
+  `-DskipIntegrationTests=false` + `-Dit.test=`. Surefire/Failsafe 3.5.3.
+- **Index maintenance is separate from test success:** a failed test run must
+  not turn into a green PR gate.
+
+## 6. Regression fixtures
+
+`tools/test-graph/tests/run-local-checks.sh` is network-free and runs in
+`tooling-checks.yml`. Covered areas:
+
+- F3: changed test-file provenance in `affected.sh`.
+- F5: `run.sh` friendly error when `~/.m2` is missing.
+- F6: zero-report backstop extracted from the real workflow.
+- S2/S8: diff exposes renames (both sides) and typechanges.
+- S5: `BLAST_RE` covers the build/test surface, not docs.
+- S4: every named selected class must produce a report.
+- S10: merge-patch must not skip (and advance `built-from`) for a non-doc change.
+- S9: a tool exiting non-zero with no stderr must not yield a silent empty set.
+
+The harness at HEAD runs 19 checks: the areas above plus
+R0–R3 (reflection safety net, string/border analysis, method-level refine
+wiring, dynamic-dispatch edges), S7 (per-invocation coverage keys),
+S12 (unsharded annotation-bearing test classes), S14 (actions pinned by commit
+SHA), S1 (gate-integrity + CODEOWNERS) and G6 (stale test-key pruning). In the
+current worktree G6 fails; see §7.
+
+## 7. Baseline metrics
+
+### Test classes on this checkout (`split-tests.sh`, shard 1/1)
+
+| Module | UT | IT |
+| --- | --- | --- |
+| `dspace-api` | 150 | 81 |
+| `dspace-server-webapp` | 34 | 224 |
+| `dspace-services` | 18 | 0 |
+| `dspace-oai` | 5 | 0 |
+| `dspace-saml2` | 3 | 0 |
+| `dspace-iiif`, `dspace-rdf`, `dspace-sword`, `dspace-swordv2` | 0 | 0 |
+| **Total** | **210** | **305** |
+
+**515 test classes** total (heuristic classification by file name, same rule
+the sharding uses).
+
+### Not yet measured (requires CI run history)
+
+- Wall-clock duration of the full baseline rebuild, merge patch and PR gate.
+- First-feedback duration of `test-affected.yml`.
+- Index artifact size and number of indexed tests.
+- Fallback frequency.
+
+These need the Actions run history of the target repository; record them
+before M1 changes behavior.
+
+The local regression harness is not blocked. At HEAD (`3faa5f1e7b5`,
+2026-12-13) `bash tools/test-graph/tests/run-local-checks.sh` passes **19
+checks** and exits **0**. In the current worktree it is 18 PASS + 1 FAIL: G6
+fails because the uncommitted M1 index-format check rejects G6's legacy fixture
+index (`no meta.format_version`); the fixture update is pending elsewhere. So
+the verified statement is "green at HEAD", not "green in the worktree". An
+earlier attempt through the `ctx_execute` sandbox failed with a context.db
+schema mismatch; that is a sandbox/tooling failure, unrelated to the shell
+harness, which passes when run directly.
+
+## 8. Gap analysis against `SPEC.md`
+
+Already present:
+
+- Per-test coverage via `dspace-test-trace` + JaCoCo; ASM dependency analysis;
+  SQLite compact index; incremental merge; line-level `refine`; UT/IT
+  separation; blast-radius and reflection fallbacks; touched-module fallback;
+  PR-gate backstops; regression harness.
+
+Missing (maps to milestones):
+
+| Gap | Milestone |
+| --- | --- |
+| `ExecutionPlan` / `ExecutionCandidate` / `ExecutionWave` model and validation | M1 |
+| Wave-based speculative scheduler, dedup, monotonic merge, Maven adapter | M2 |
+| `TestExecution` / `TestHistory` tables, risk scoring | M3 |
+| Worker pool, resource locks, report aggregation | M4 |
+| Metrics (precision/recall/fallback), shadow mode | M5 |
+| Wave integration in `test-affected.yml` | M6 |
+| Schema version marker / compatibility check beyond `reflection_sites` | M1 (plan) + M3 (DB) |
+
+## 9. M0 Definition of Done status
+
+- [x] Existing components, data flow, schema, workflows and contracts documented.
+- [x] Regression fixture inventory recorded.
+- [x] Local test-class baseline measured (515 classes: 210 UT / 305 IT).
+- [ ] Representative CI execution times recorded from Actions history.
+- [ ] Analysis-vs-bootstrap time measured per module and test type (Phase 2 gate input).
+- [ ] Recall and selection ratio of the current selector measured by historical replay.
+- [ ] Packaging model for `tools/test-graph/` decided (multi-file Java on JDK 21 needs compilation).
+- [ ] Savings target and Phase 2 go/no-go criteria defined.
+- [x] `run-local-checks.sh` executed green on a machine with the tool jars
+  (at HEAD: 19 PASS, exit 0, 2026-12-13; the current worktree fails G6 on the
+  uncommitted M1 format check, fixture update pending).
+
+M1 does not start until every unchecked item above is closed (see PLAN M0).
