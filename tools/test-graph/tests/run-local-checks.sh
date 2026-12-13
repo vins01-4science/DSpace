@@ -481,6 +481,369 @@ STUB
   fi
 }
 
+# ---------------------------------------------------------------------------
+#   AC01 (MF-06) - flag-off compatibility
+# Extracts the legacy decision body from test-affected.yml and proves that
+#   * it never reads the M6 plan flag/artifact (flag off => nothing changes),
+#   * every legacy arm still picks the same full Maven invocation as before,
+#   * affected.sh keeps its four-file output contract, and
+#   * the plan steps are the ONLY steps referencing TEST_GRAPH_PLAN (default
+#     'false'), and both are continue-on-error.
+#   AC02 - the plan step maps index provenance, fallback reasons and modules.
+# Network-free: stub `mvn`, local git fixtures only.
+# ---------------------------------------------------------------------------
+extract_decision_body() {
+  awk '
+    /# >>> AC01: legacy decision body/ { f=1; next }
+    /# <<< AC01: legacy decision body/ { exit }
+    f { print }
+  ' "$AFFECTED_YML"
+}
+
+ac01() {
+  local ok=1 body d d2 out rc base head head2 got
+  body="$(extract_decision_body)"
+  if [ -z "$body" ]; then fail "AC01 could not extract the legacy decision body"; return; fi
+  if printf '%s\n' "$body" | grep -qE 'TEST_GRAPH_PLAN|execution-plan|PlanCommand'; then
+    echo "  AC01 legacy decision body references the M6 plan"; ok=0
+  fi
+  printf '%s\n' "$body" | bash -n || { echo "  AC01 decision body is not valid bash"; ok=0; }
+
+  d="$(newtmp)"
+  mkdir -p "$d/dspace-api/target" "$d/target/test-graph/affected"
+  printf '<project/>\n' > "$d/dspace-api/pom.xml"
+  printf 'reflection probe\n' > "$d/target/test-graph/affected/force_full"
+
+  arm() { # $1=baseline $2=force_full $3=ut $4=it $5=changed
+    ( cd "$d" || exit 1
+      mvn() { printf 'MVN %s\n' "$*"; }
+      BASELINE_FOUND="$1" FORCE_FULL="$2" UT_CSV="$3" IT_CSV="$4" CHANGED="$5"
+      . "$TG/pipeline-lib.sh"
+      eval "$body" )
+  }
+  expect() { # $1=label $2=fixed text $3=output
+    printf '%s\n' "$3" | grep -qF -- "$2" || { echo "  AC01 $1: missing '$2'"; ok=0; }
+  }
+  expect_line() { # $1=label $2=exact line $3=output
+    printf '%s\n' "$3" | grep -qxF -- "$2" || { echo "  AC01 $1: missing exact line '$2'"; ok=0; }
+  }
+  FULL_REACTOR='MVN -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false'
+
+  # 1) no baseline -> full suite.
+  out="$(arm false false "" "" "dspace-api/pom.xml" 2>&1)"; rc=$?
+  expect "no-baseline" "No baseline impact-index found" "$out"
+  expect_line "no-baseline" "$FULL_REACTOR" "$out"
+
+  # 2) blast-radius path -> full suite.
+  out="$(arm true false "" "" "dspace-api/pom.xml" 2>&1)"
+  expect "blast" "High-blast-radius change" "$out"
+  expect_line "blast" "$FULL_REACTOR" "$out"
+
+  # 3) reflection marker -> full suite, marker printed.
+  out="$(arm true true "" "" "docs/x.md" 2>&1)"
+  expect "force-full" "Reflection safety net" "$out"
+  expect "force-full" "reflection probe" "$out"
+  expect_line "force-full" "$FULL_REACTOR" "$out"
+
+  # 4) UT + IT -> both filters.
+  out="$(arm true false "FooTest" "FooIT" "dspace-api/src/main/java/X.java" 2>&1)"
+  expect "ut+it" "Running UT FooTest + IT FooIT" "$out"
+  expect_line "ut+it" \
+    'MVN -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false -Dtest=FooTest -DskipIntegrationTests=false -Dit.test=FooIT' \
+    "$out"
+
+  # 5) UT only.
+  out="$(arm true false "FooTest" "" "dspace-api/src/main/java/X.java" 2>&1)"
+  expect "ut" "Running UT FooTest" "$out"
+  expect_line "ut" \
+    'MVN -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false -Dtest=FooTest -DskipIntegrationTests=true' \
+    "$out"
+
+  # 6) IT only.
+  out="$(arm true false "" "FooIT" "dspace-api/src/main/java/X.java" 2>&1)"
+  expect "it" "Running IT FooIT" "$out"
+  expect_line "it" \
+    'MVN -B -V install -P-assembly -DskipIntegrationTests=false -DfailIfNoTests=false -Dit.test=FooIT -DskipUnitTests=true' \
+    "$out"
+
+  # 7) docs only -> green exit, no Maven run.
+  out="$(arm true false "" "" "docs/x.md" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'Nothing to test (docs-only change)' \
+     && ! printf '%s' "$out" | grep -q '^MVN'; then
+    :
+  else
+    echo "  AC01 docs-only arm wrong (rc=$rc): $out"; ok=0
+  fi
+
+  # 8) unclassified non-doc, no module -> full suite.
+  out="$(arm true false "" "" "libfoo/data.sql" 2>&1)"
+  expect "unclassified" "Unclassified non-doc change" "$out"
+  expect_line "unclassified" "$FULL_REACTOR" "$out"
+
+  # 9) touched module with empty selection -> module suites.
+  out="$(arm true false "" "" "dspace-api/src/main/java/X.java" 2>&1)"
+  expect "module" "Falling back to full suites (UT + IT) of modules: dspace-api" "$out"
+  expect_line "module" \
+    'MVN -B -V install -P-assembly -DskipUnitTests=true -DskipIntegrationTests=true -DfailIfNoTests=false' \
+    "$out"
+  expect_line "module" \
+    'MVN -B -V install -P-assembly -pl dspace-api -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false' \
+    "$out"
+
+  # 10) affected.sh output contract: ut.csv/it.csv/ut-fqcn.csv/it-fqcn.csv.
+  d2="$(newtmp)"
+  mkdir -p "$d2/tools/test-graph"
+  cp "$TG/affected.sh" "$d2/tools/test-graph/affected.sh"
+  cat > "$d2/tools/test-graph/run.sh" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+  chmod +x "$d2/tools/test-graph/run.sh"
+  (
+    cd "$d2" || exit 1
+    git init -q .
+    git config user.email t@t.t; git config user.name t
+    mkdir -p dspace-api/src/test/java/org/dspace/impact
+    printf 'base\n' > dspace-api/README
+    git add -A && git commit -qm base
+    base="$(git rev-parse HEAD)"
+    printf 'package org.dspace.impact;\npublic class NewFeatureTest {}\n' \
+      > dspace-api/src/test/java/org/dspace/impact/NewFeatureTest.java
+    printf 'package org.dspace.impact;\npublic class FooIT {}\n' \
+      > dspace-api/src/test/java/org/dspace/impact/FooIT.java
+    git add -A && git commit -qm add
+    head="$(git rev-parse HEAD)"
+    bash tools/test-graph/affected.sh --db /dev/null --base "$base" --head "$head" \
+      --out "$d2/out" >/dev/null 2>&1
+    printf 'docs\n' > docs.md
+    git add -A && git commit -qm docs
+    head2="$(git rev-parse HEAD)"
+    bash tools/test-graph/affected.sh --db /dev/null --base "$head" --head "$head2" \
+      --out "$d2/out-empty" >/dev/null 2>&1
+  ) || { fail "AC01 affected.sh contract fixture crashed"; return; }
+
+  got="$(cat "$d2/out/ut.csv" 2>/dev/null || true)"
+  [ "$got" = "NewFeatureTest" ] || { echo "  AC01 ut.csv='$got'"; ok=0; }
+  got="$(cat "$d2/out/it.csv" 2>/dev/null || true)"
+  [ "$got" = "FooIT" ] || { echo "  AC01 it.csv='$got'"; ok=0; }
+  got="$(cat "$d2/out/ut-fqcn.csv" 2>/dev/null || true)"
+  [ "$got" = "org.dspace.impact.NewFeatureTest" ] || { echo "  AC01 ut-fqcn.csv='$got'"; ok=0; }
+  got="$(cat "$d2/out/it-fqcn.csv" 2>/dev/null || true)"
+  [ "$got" = "org.dspace.impact.FooIT" ] || { echo "  AC01 it-fqcn.csv='$got'"; ok=0; }
+  for f in ut.csv it.csv ut-fqcn.csv it-fqcn.csv; do
+    if [ -f "$d2/out-empty/$f" ] && [ ! -s "$d2/out-empty/$f" ]; then :; else
+      echo "  AC01 empty selection: $f missing or non-empty"; ok=0
+    fi
+  done
+
+  # 11) flag default and gating (also validates the workflow YAML parses).
+  # Exactly TWO steps may reference the flag, both the plan steps: a legacy
+  # step gated on TEST_GRAPH_PLAN would change which tests run. Both plan
+  # steps must also be continue-on-error, or a plan failure would skip the
+  # run they only shadow.
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$AFFECTED_YML" <<'PY' || { echo "  AC01 flag gating wrong"; ok=0; }
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+job = doc['jobs']['affected-tests']
+assert (job.get('env') or {}).get('TEST_GRAPH_PLAN') == 'false', 'flag default must be false'
+steps = job['steps']
+def references_flag(step):
+    return 'TEST_GRAPH_PLAN' in yaml.safe_dump(step, sort_keys=True)
+flagged = [s for s in steps if references_flag(s)]
+assert len(flagged) == 2, \
+    f'expected exactly 2 steps referencing TEST_GRAPH_PLAN, found {[s.get("name") for s in flagged]}'
+plan = [s for s in steps
+        if 'execution-plan.json' in (s.get('run') or '')
+        or 'execution-plan' in str((s.get('with') or {}).get('path', ''))]
+assert len(plan) == 2, f'expected 2 plan steps, found {len(plan)}'
+assert {s['name'] for s in flagged} == {s['name'] for s in plan}, \
+    'a non-plan step references TEST_GRAPH_PLAN'
+for s in plan:
+    assert s.get('if') == "env.TEST_GRAPH_PLAN == 'true'", f"ungated plan step: {s.get('name')}"
+    assert s.get('continue-on-error') is True, \
+        f"plan step must not block the run: {s.get('name')}"
+PY
+  else
+    echo "  AC01 YAML gating probe skipped (python3 absent)"
+    grep -qF "TEST_GRAPH_PLAN: 'false'" "$AFFECTED_YML" \
+      || { echo "  AC01 flag default missing"; ok=0; }
+    [ "$(grep -cF "if: env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML")" -eq 2 ] \
+      || { echo "  AC01 plan steps are not exactly the two flag-gated ones"; ok=0; }
+    [ "$(grep -cF 'continue-on-error: true' "$AFFECTED_YML")" -eq 2 ] \
+      || { echo "  AC01 plan steps are not both continue-on-error"; ok=0; }
+  fi
+
+  # 12) the scripts this contract lives in stay syntactically valid.
+  for s in "$TG/affected.sh" "$TG/run.sh" "$ROOT/tools/test-graph/tests/run-local-checks.sh"; do
+    bash -n "$s" || { echo "  AC01 bash -n failed: $s"; ok=0; }
+  done
+
+  if [ "$ok" -eq 1 ]; then pass "AC01 flag-off legacy arms and affected.sh contract unchanged"
+  else fail "AC01 compatibility"; fi
+}
+
+# ---------------------------------------------------------------------------
+# AC02 - plan step provenance, fallback mapping and module attribution
+# Extracts the "Generate execution plan" body from test-affected.yml and runs it
+# in a git fixture with stub mvn/java/sqlite3. Pins:
+#   * index_version comes from meta.content_hash, not the artifact file hash
+#     (with a documented file-hash fallback for a legacy index, and a no-index
+#     sentinel that is not the empty-file hash);
+#   * fallbackReason mirrors the legacy gate (baseline / blast / force_full);
+#   * nested module paths stay whole and sidecar tokens are trimmed.
+# ---------------------------------------------------------------------------
+extract_plan_body() {
+  awk '
+    /# >>> AC02: plan step body/ { f=1; next }
+    /# <<< AC02: plan step body/ { exit }
+    f { print }
+  ' "$AFFECTED_YML" | sed 's/^          //'
+}
+
+ac02() {
+  local ok=1 body d base norm blast got want
+  body="$(extract_plan_body)"
+  if [ -z "$body" ]; then fail "AC02 could not extract the plan step body"; return; fi
+  # GitHub expressions are not bash: the fixture supplies the two SHAs.
+  body="$(printf '%s\n' "$body" \
+    | sed -e 's/^BASE_SHA=.*/BASE_SHA="$FIX_BASE"/' \
+          -e 's/^HEAD_SHA=.*/HEAD_SHA="$FIX_HEAD"/')"
+  printf '%s\n' "$body" | bash -n \
+    || { echo "  AC02 plan body is not valid bash"; ok=0; }
+
+  d="$(newtmp)"
+  mkdir -p "$d/bin" "$d/tools/test-graph" "$d/dspace-api" \
+           "$d/dspace/modules/additions/src/test/java/org/dspace/addition" \
+           "$d/tools/test-graph/src/test/java/org/dspace/testgraph"
+  cp "$TG/pipeline-lib.sh" "$d/tools/test-graph/pipeline-lib.sh"
+  printf '<project/>\n' > "$d/dspace-api/pom.xml"
+  printf '<project/>\n' > "$d/dspace/modules/additions/pom.xml"
+  printf '<project/>\n' > "$d/tools/test-graph/pom.xml"
+  printf 'package org.dspace.addition;\npublic class AdditionTest {}\n' \
+    > "$d/dspace/modules/additions/src/test/java/org/dspace/addition/AdditionTest.java"
+  printf 'package org.dspace.testgraph;\npublic class ToolTest {}\n' \
+    > "$d/tools/test-graph/src/test/java/org/dspace/testgraph/ToolTest.java"
+  : > "$d/index.sqlite"
+
+  cat > "$d/bin/mvn" <<'STUB'
+#!/usr/bin/env bash
+printf 'MVN %s\n' "$*" >> "$FIX_LOG"
+for a in "$@"; do
+  case "$a" in -Dmdep.outputFile=*) : > "${a#-Dmdep.outputFile=}" ;; esac
+done
+exit 0
+STUB
+  cat > "$d/bin/java" <<'STUB'
+#!/usr/bin/env bash
+printf 'JAVA %s\n' "$*" >> "$FIX_LOG"
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--out" ]; then mkdir -p "$(dirname "$a")"; printf '{}\n' > "$a"; fi
+  prev="$a"
+done
+exit 0
+STUB
+  cat > "$d/bin/sqlite3" <<'STUB'
+#!/usr/bin/env bash
+[ "${SQLITE_MODE:-hash}" = "legacy" ] && exit 1
+echo '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+STUB
+  chmod +x "$d/bin/mvn" "$d/bin/java" "$d/bin/sqlite3"
+
+  (
+    cd "$d" || exit 1
+    git init -q .
+    git config user.email t@t.t; git config user.name t
+    printf 'base\n' > README
+    git add -A && git commit -qm base
+  ) || { fail "AC02 git fixture crashed"; return; }
+  base="$(git -C "$d" rev-parse HEAD)"
+  (
+    cd "$d" || exit 1
+    mkdir -p dspace-api/src/main/java
+    printf 'class X {}\n' > dspace-api/src/main/java/X.java
+    git add -A && git commit -qm change
+  )
+  norm="$(git -C "$d" rev-parse HEAD)"
+  (
+    cd "$d" || exit 1
+    printf '<project/>\n' > pom.xml
+    git add -A && git commit -qm blast
+  )
+  blast="$(git -C "$d" rev-parse HEAD)"
+
+  run_plan() { # $1=base $2=head $3=baseline_found $4=force_full $5=db $6=sqlite_mode
+    (
+      cd "$d" || exit 1
+      rm -rf target
+      mkdir -p target/test-graph/affected
+      # A stray leading space and a CRLF-style CR: both must be trimmed before
+      # the module lookup and the PlanCommand selection.
+      printf ' org.dspace.addition.AdditionTest\r,org.dspace.testgraph.ToolTest' \
+        > target/test-graph/affected/ut-fqcn.csv
+      : > target/test-graph/affected/it-fqcn.csv
+      [ "$4" = "true" ] && printf 'reflection probe\n' > target/test-graph/affected/force_full
+      : > "$d/plan.log"
+      FIX_LOG="$d/plan.log" FIX_BASE="$1" FIX_HEAD="$2" BASELINE_FOUND="$3" \
+        FORCE_FULL="$4" DB="$5" SQLITE_MODE="$6" PATH="$d/bin:$PATH" \
+        bash -c "$body" > "$d/plan.out" 2>&1
+    )
+  }
+  plan_field() { # $1=option $2=log
+    grep '^JAVA ' "$2" | tail -1 | sed -n "s/.* $1 \([^ ]*\).*/\1/p"
+  }
+  plan_selections() { # $1=log
+    grep '^JAVA ' "$1" | tail -1 | grep -o -- '--selection [^ ]*' \
+      | sed 's/^--selection //' | sort
+  }
+
+  # A) content hash, no fallback, nested module paths, trimmed sidecar tokens.
+  run_plan "$base" "$norm" true false "$d/index.sqlite" hash \
+    || { echo "  AC02 normal run failed"; sed 's/^/    /' "$d/plan.out"; ok=0; }
+  got="$(plan_field --index-version "$d/plan.log")"
+  [ "$got" = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ] \
+    || { echo "  AC02 index-version='$got' (want meta.content_hash)"; ok=0; }
+  got="$(plan_field --fallback "$d/plan.log")"
+  [ "$got" = "NONE" ] || { echo "  AC02 normal fallback='$got'"; ok=0; }
+  got="$(plan_selections "$d/plan.log" | paste -sd'|' -)"
+  [ "$got" = "dspace/modules/additions:org.dspace.addition.AdditionTest:-|tools/test-graph:org.dspace.testgraph.ToolTest:-" ] \
+    || { echo "  AC02 selections='$got'"; ok=0; }
+
+  # B) force_full marker -> GRAPH_UNAVAILABLE even when candidates exist.
+  run_plan "$base" "$norm" true true "$d/index.sqlite" hash
+  got="$(plan_field --fallback "$d/plan.log")"
+  [ "$got" = "GRAPH_UNAVAILABLE" ] || { echo "  AC02 force_full fallback='$got'"; ok=0; }
+
+  # C) blast-radius wins over force_full, exactly like the legacy gate order.
+  run_plan "$base" "$blast" true true "$d/index.sqlite" hash
+  got="$(plan_field --fallback "$d/plan.log")"
+  [ "$got" = "GLOBAL_CONFIG_CHANGED" ] || { echo "  AC02 blast fallback='$got'"; ok=0; }
+
+  # D) no baseline -> GRAPH_UNAVAILABLE and a named sentinel, not the hash of
+  #    any empty file (e3b0c442...).
+  run_plan "$base" "$norm" false false "" hash
+  got="$(plan_field --fallback "$d/plan.log")"
+  [ "$got" = "GRAPH_UNAVAILABLE" ] || { echo "  AC02 no-baseline fallback='$got'"; ok=0; }
+  want="sha256:$(printf 'no-index' | sha256sum | cut -d' ' -f1)"
+  got="$(plan_field --index-version "$d/plan.log")"
+  [ "$got" = "$want" ] || { echo "  AC02 no-baseline index-version='$got' (want '$want')"; ok=0; }
+  [ "$got" != "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ] \
+    || { echo "  AC02 no-baseline sentinel is the empty-file hash"; ok=0; }
+
+  # E) legacy index without meta.content_hash -> documented artifact-file hash.
+  printf 'legacy-index\n' > "$d/legacy.sqlite"
+  run_plan "$base" "$norm" true false "$d/legacy.sqlite" legacy
+  want="sha256:$(sha256sum "$d/legacy.sqlite" | cut -d' ' -f1)"
+  got="$(plan_field --index-version "$d/plan.log")"
+  [ "$got" = "$want" ] || { echo "  AC02 legacy index-version='$got' (want '$want')"; ok=0; }
+  grep -qF 'artifact-file hash' "$d/plan.out" \
+    || { echo "  AC02 legacy file-hash fallback is not documented in the log"; ok=0; }
+
+  if [ "$ok" -eq 1 ]; then pass "AC02 plan step provenance, fallback mapping and module attribution"
+  else fail "AC02 plan step"; fi
+}
+
 f3
 f5
 f6
@@ -489,6 +852,8 @@ s5
 s4
 s10
 s9
+ac01
+ac02
 r0( ) {
   local tg="$TG/TestGraph.java" af="$TG/affected.sh"
   local m="$ROOT/.github/workflows/merge-patch.yml" t="$AFFECTED_YML" ok=1
