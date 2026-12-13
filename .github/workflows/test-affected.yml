@@ -35,6 +35,11 @@ jobs:
     env:
       MAVEN_OPTS: "-Xmx2048M"
       GH_TOKEN: ${{ github.token }}
+      # M6 rollout flag (default OFF). When 'true' the job additionally builds
+      # an ExecutionPlan artifact from the SAME selection the legacy arms run;
+      # it never changes which tests run. ROLLBACK = set this back to 'false'
+      # (or delete the two flag-gated steps): the legacy path is untouched.
+      TEST_GRAPH_PLAN: 'false'
     steps:
       - name: Checkout PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -198,6 +203,86 @@ jobs:
             fi
           } >> "$GITHUB_OUTPUT"
 
+      # ---- 3b. execution plan (M6 shadow mode, flag-gated) ----
+      # Builds an ExecutionPlan from the SAME ut-fqcn.csv/it-fqcn.csv selection
+      # the legacy arms below consume, and publishes it as an artifact. It is
+      # purely additive: nothing here feeds the run arms, so with the flag off
+      # (default) this step is skipped and the job behaves exactly as before.
+      # Rollback: TEST_GRAPH_PLAN='false' in the job env (or delete this step
+      # and the upload step).
+      - name: Generate execution plan
+        if: env.TEST_GRAPH_PLAN == 'true'
+        env:
+          DB: ${{ steps.baseline.outputs.db }}
+        run: |
+          set -euo pipefail
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          OUT=target/test-graph/affected
+          PLAN_DIR=target/test-graph/plan
+          mkdir -p "$PLAN_DIR"
+
+          # The plan command lives in the self-contained scheduler module.
+          mvn -B -q -f tools/test-graph/pom.xml -Dmaven.test.skip=true package
+          mvn -B -q -f tools/test-graph/pom.xml dependency:build-classpath \
+            -Dmdep.includeScope=runtime \
+            -Dmdep.outputFile="$PWD/$PLAN_DIR/classpath.txt"
+
+          # Index provenance: the plan records the content hash of the baseline
+          # index it was computed from. Without a baseline the plan is empty and
+          # says why instead of pretending a selection exists.
+          if [ -n "$DB" ] && [ -f "$DB" ]; then
+            INDEX_VERSION="sha256:$(sha256sum "$DB" | cut -d' ' -f1)"
+            FALLBACK=NONE
+          else
+            INDEX_VERSION="sha256:$(printf '' | sha256sum | cut -d' ' -f1)"
+            FALLBACK=GRAPH_UNAVAILABLE
+          fi
+
+          # Group the affected FQCNs by reactor module: a class is attributed to
+          # the module that declares its source file (deterministic first match),
+          # 'unmapped' when no source exists (stale/renamed class).
+          declare -A UT=() IT=()
+          add() { # $1=UT|IT $2=module $3=fqcn
+            if [ "$1" = UT ]; then UT["$2"]="${UT[$2]:-}$3,"; else IT["$2"]="${IT[$2]:-}$3,"; fi
+          }
+          map_csv() { # $1=UT|IT $2=comma-separated FQCNs
+            local fqcn rel mod
+            while IFS= read -r fqcn; do
+              [ -n "$fqcn" ] || continue
+              rel="${fqcn%%\$*}"; rel="${rel//.//}"
+              mod="$(find . -path "*/src/test/java/$rel.java" -not -path '*/target/*' -print 2>/dev/null \
+                     | sort | head -1 | cut -d/ -f2)"
+              [ -n "$mod" ] || mod=unmapped
+              add "$1" "$mod" "$fqcn"
+            done < <(tr ',' '\n' <<< "$2")
+          }
+          csv() { [ -s "$1" ] && tr -d '\n' < "$1" || true; }
+          map_csv UT "$(csv "$OUT/ut-fqcn.csv")"
+          map_csv IT "$(csv "$OUT/it-fqcn.csv")"
+
+          ARGS=(); ROWS=0
+          MODULES="$( { printf '%s\n' "${!UT[@]}"; printf '%s\n' "${!IT[@]}"; } | sed '/^$/d' | sort -u )"
+          while IFS= read -r mod; do
+            [ -n "$mod" ] || continue
+            ARGS+=(--selection "$mod:${UT[$mod]:--}:${IT[$mod]:--}")
+            ROWS=$((ROWS + 1))
+          done <<< "$MODULES"
+
+          java -cp "tools/test-graph/target/classes:$(cat "$PLAN_DIR/classpath.txt")" \
+            org.dspace.testgraph.scheduler.PlanCommand \
+            --commit "$HEAD_SHA" --base "$BASE_SHA" --index-version "$INDEX_VERSION" \
+            --fallback "$FALLBACK" "${ARGS[@]}" --out "$PLAN_DIR/execution-plan.json"
+          echo "Execution plan written (module rows: $ROWS, flag TEST_GRAPH_PLAN)"
+
+      - name: Upload execution plan
+        if: env.TEST_GRAPH_PLAN == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: execution-plan
+          path: target/test-graph/plan/execution-plan.json
+          retention-days: 14
+
       # ---- 4. run only the affected tests (with module-suite fallback) ----
       - name: Run affected tests
         run: |
@@ -230,6 +315,11 @@ jobs:
           # Docker/checkstyle config, workflows, tools). Anything here invalidates
           # the index's notion of impact. Definitions live in pipeline-lib.sh (G9).
           . tools/test-graph/pipeline-lib.sh
+          # >>> AC01: legacy decision body
+          # AC01 compatibility contract: this chain alone decides which tests
+          # run. It must never read the M6 plan flag or the plan artifact - the
+          # plan is generated in a separate, flag-gated step (rollback = flag
+          # off). The local harness extracts this block and exercises every arm.
           if [ "$BASELINE_FOUND" = "false" ]; then
             # No baseline impact-index yet — we cannot compute what is affected,
             # so the honest gate is the FULL suite (the pre-impact-testing build).
@@ -290,6 +380,7 @@ jobs:
                 -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false
             fi
           fi
+          # <<< AC01: legacy decision body
 
           # >>> S3: zero-report backstop
           # The computed lists can name stale/renamed classes, and
