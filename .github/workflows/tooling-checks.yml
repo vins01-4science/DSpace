@@ -1,9 +1,12 @@
-# Tooling checks — fast, network-free guard for the test-impact pipeline itself.
+# Tooling checks — fast guard for the test-impact pipeline itself.
 #
 # Runs the local harness (tools/test-graph/tests/run-local-checks.sh) plus shell
 # syntax and workflow-YAML parsing. Without this job the round-3/round-4
 # regression tests were never executed in CI, so a change could silently break
-# the gate's own logic (S11). No Maven, no network: finishes in seconds.
+# the gate's own logic (S11). The Maven step goes first: it compiles
+# tools/test-graph and runs its JUnit 5 suite, warming ~/.m2 (it may download
+# dependencies on a cold cache) so the pipeline checks' index provenance probes
+# have the jars they need instead of skipping.
 name: Tooling checks
 
 on:
@@ -23,9 +26,16 @@ permissions:
 jobs:
   local-checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install JDK 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          java-version: 21
+          distribution: 'temurin'
+          cache: 'maven'
 
       - name: Shell syntax
         run: bash -n tools/test-graph/*.sh tools/test-graph/tests/*.sh
@@ -43,6 +53,10 @@ jobs:
                   print("FAIL", f, e); bad = 1
           sys.exit(bad)
           PY
+
+      - name: Scheduler unit tests
+        timeout-minutes: 15
+        run: mvn -B -ntp -f tools/test-graph/pom.xml test
 
       - name: Pipeline unit checks
         run: bash tools/test-graph/tests/run-local-checks.sh

@@ -3,6 +3,10 @@
 # Flow (matching the branch-from-`main` workflow):
 #   1. Download the baseline impact-index built from the branch this PR targets
 #      (impact-index.yml, published on `main` pushes). Falls back to `main`.
+#      Provenance is validated before use: built-from.txt must be a 40-hex
+#      commit id and an ancestor of the PR head. Missing/invalid/divergent
+#      provenance fails closed to the full suite (SPEC 13.1); a baseline
+#      published before built-from.txt existed is ignored until rebuilt.
 #   2. Diff the PR (base...head) and, for every changed source/config/bean file,
 #      look up the impacted tests in the baseline index (tools/test-graph/affected.sh).
 #   3. Run only those tests:
@@ -86,8 +90,29 @@ jobs:
           done
           if [ -n "$RUN_ID" ]; then
             if gh run download "$RUN_ID" -n impact-index -D ./idx 2>/dev/null && [ -f ./idx/root-index.sqlite ]; then
-              echo "db=./idx/root-index.sqlite" >> "$GITHUB_OUTPUT"
-              echo "Downloaded baseline index from run $RUN_ID (built from $(cat ./idx/built-from.txt 2>/dev/null || echo unknown))"
+              BUILT_FROM="$(cat ./idx/built-from.txt 2>/dev/null || true)"
+              # Exactly one line is expected: strip ONE trailing LF/CRLF, then
+              # reject embedded line breaks (never concatenate lines into a
+              # synthetic SHA).
+              BUILT_FROM="${BUILT_FROM%$'\n'}"; BUILT_FROM="${BUILT_FROM%$'\r'}"
+              # Artifact trust (SPEC.md 13.1): the baseline decides what is
+              # skipped, so its provenance must be verifiable. A missing or
+              # empty built-from.txt, an embedded line break, a non-40-hex
+              # value, or a commit that is not an ancestor of this PR's HEAD is
+              # NOT trusted: fail closed to the full-suite arm, never to an
+              # empty affected set. Trade-off (documented): a baseline
+              # published before built-from.txt existed is ignored until it is
+              # rebuilt.
+              if [ -z "$BUILT_FROM" ] \
+                 || [[ "$BUILT_FROM" == *$'\n'* || "$BUILT_FROM" == *$'\r'* ]] \
+                 || ! [[ "$BUILT_FROM" =~ ^[0-9a-f]{40}$ ]] \
+                 || ! git merge-base --is-ancestor "$BUILT_FROM" HEAD 2>/dev/null; then
+                echo "db=" >> "$GITHUB_OUTPUT"
+                echo "Baseline from run $RUN_ID has unverifiable provenance ('$BUILT_FROM'): missing/invalid built-from or not an ancestor of HEAD -> fall back to the full suite"
+              else
+                echo "db=./idx/root-index.sqlite" >> "$GITHUB_OUTPUT"
+                echo "Downloaded baseline index from run $RUN_ID (built from $BUILT_FROM)"
+              fi
             else
               echo "db=" >> "$GITHUB_OUTPUT"
               echo "Run $RUN_ID baseline download failed -> fall back to the full suite"
@@ -140,8 +165,12 @@ jobs:
       # ---- 3. compute affected tests from the diff ----
       - name: Compute affected tests
         id: affected
+        env:
+          # Artifact-derived output reaches the shell only through env and is
+          # always quoted - never spliced into the script by the expression
+          # engine.
+          DB: ${{ steps.baseline.outputs.db }}
         run: |
-          DB="${{ steps.baseline.outputs.db }}"
           BASE_SHA="${{ github.event.pull_request.base.sha }}"
           HEAD_SHA="${{ github.event.pull_request.head.sha }}"
           if [ -n "$DB" ]; then
@@ -281,6 +310,26 @@ jobs:
           REPORTS=$(find . -path '*/target/*-reports/TEST-*.xml' -print 2>/dev/null \
                     | sed 's#.*/TEST-##; s#\.xml$##')
           MISSING=""
+          # FQCN sidecar (MF-07): affected.sh also writes ut-fqcn.csv/it-fqcn.csv
+          # next to ut.csv/it.csv (comma-separated, like ut.csv). A simple name
+          # can be satisfied by ANOTHER module's class with the same name, so
+          # when the sidecar is present assert the exact FQCN. The simple-name
+          # loop below stays as the floor: an absent sidecar (old baseline
+          # artifact / older checkout) or a partial one must never make this
+          # assertion weaker than before. Tokens are matched literally:
+          # whitespace/CRLF around them is not trimmed, so a malformed sidecar
+          # fails closed (the producer emits clean comma-separated LF).
+          fqcn_check() { # $1=sidecar file, $2=CSV names it refines
+            if [ -z "$2" ] || [ ! -f "$1" ]; then return 0; fi
+            local fqcn
+            while IFS= read -r fqcn; do
+              [ -z "$fqcn" ] && continue
+              printf '%s\n' "$REPORTS" | grep -qxF "$fqcn" || MISSING="$MISSING $fqcn"
+            done <<< "$(tr ',' '\n' < "$1")"
+            return 0
+          }
+          fqcn_check target/test-graph/affected/ut-fqcn.csv "$UT_CSV"
+          fqcn_check target/test-graph/affected/it-fqcn.csv "$IT_CSV"
           for name in $(printf '%s,%s' "$UT_CSV" "$IT_CSV" | tr ',' '\n' | grep -v '^[[:space:]]*$'); do
             base="${name##*.}"
             if ! printf '%s\n' "$REPORTS" | grep -qE "(^|[.]|[$])${base}$"; then

@@ -22,6 +22,13 @@
 #   --root <dir>   Repo root, passed to the `config` step (for cross-module refs)
 #   --db-out <file>   Where to write the partial index (default module/target/...)
 #
+# Environment:
+#   SOURCE_COMMIT   Commit the index is built from, recorded as meta.source_commit
+#                   in the partial index (default: "unknown"). CI exports the
+#                   checked-out github.sha so a merged index carries real
+#                   provenance instead of "unknown".
+#   MVN             Maven command, may carry flags (default: mvn)
+#
 # Phase order is deliberate: the test run happens FIRST (it compiles
 # target/classes + target/test-classes), then `static` extracts the class graph
 # from those compiled classes, then `config`, then `build`. On fresh CI runners
@@ -171,7 +178,8 @@ fi
 # 4) Build the partial index from only this invocation's per-test .exec files.
 DB="${DB_OUT:-$REPO/$MODULE/target/test-graph/impact-index.sqlite}"
 "$TG" build --module "$MODULE" --per-test "$PER_TEST" \
-    --classes "$REPO/$MODULE/target/classes:$REPO/$MODULE/target/test-classes" --db "$DB"
+    --classes "$REPO/$MODULE/target/classes:$REPO/$MODULE/target/test-classes" --db "$DB" \
+    --source-commit "${SOURCE_COMMIT:-unknown}"
 echo "phase-module: wrote $DB"
 
 if [[ "$TEST_FAIL" -eq 1 ]]; then

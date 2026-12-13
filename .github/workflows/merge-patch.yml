@@ -49,6 +49,11 @@ jobs:
       MAVEN_OPTS: "-Xmx2048M"
       MVN: "mvn -o -B"
       GH_TOKEN: ${{ github.token }}
+      # Provenance stamped into every delta partial (phase-module.sh -> build
+      # --source-commit). The merged index then reports this SHA (or "mixed"
+      # when the older baseline is also an input); built-from.txt stays the
+      # authoritative provenance for consumers.
+      SOURCE_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -170,27 +175,60 @@ jobs:
             exit 0
           fi
           gh run download "$RUN_ID" -n impact-index -D ./idx
+          # built-from.txt is ARTIFACT content: exactly one line is expected.
+          # Strip ONE trailing LF/CRLF, then reject embedded line breaks - never
+          # concatenate lines into a synthetic SHA - and accept only a full
+          # 40-hex commit id.
           BASE_SHA="$(cat ./idx/built-from.txt 2>/dev/null || true)"
+          BASE_SHA="${BASE_SHA%$'\n'}"; BASE_SHA="${BASE_SHA%$'\r'}"
+          # Missing/empty provenance: fail closed by keeping the prior baseline
+          # (skip patch, nothing is published, built-from.txt does not advance).
+          # This is the same choice as an unusable index; the weekly full
+          # rebuild republishes a baseline with provenance.
           if [ -z "$BASE_SHA" ]; then
-            echo "Baseline artifact lacks built-from.txt — cannot diff. Skip patch."
+            echo "Baseline artifact lacks built-from.txt - cannot diff. Skip patch (prior baseline kept)."
             exit 0
           fi
-          if [ "$BASE_SHA" = "${{ github.sha }}" ]; then
+          if [[ "$BASE_SHA" == *$'\n'* || "$BASE_SHA" == *$'\r'* ]] \
+             || ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning title=impact-index baseline unusable::built-from.txt is not a single 40-hex commit id - patch skipped, prior baseline kept, built-from.txt not advanced"
+            exit 0
+          fi
+          if [ "$BASE_SHA" = "$GITHUB_SHA" ]; then
             echo "Baseline already reflects this SHA — nothing to patch."
             exit 0
           fi
           echo "db=$(pwd)/idx/root-index.sqlite" >> "$GITHUB_OUTPUT"
-          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          # Random delimiter (defense in depth: BASE_SHA is already validated):
+          # never use a fixed token that artifact content could contain.
+          DELIM="EOF_${RANDOM}${RANDOM}_$$"
+          while grep -qxF "$DELIM" <<< "$BASE_SHA"; do DELIM="${DELIM}_x"; done
+          {
+            echo "base_sha<<$DELIM"
+            printf '%s\n' "$BASE_SHA"
+            echo "$DELIM"
+          } >> "$GITHUB_OUTPUT"
           echo "Using baseline from run $RUN_ID (built from $BASE_SHA)"
 
       - name: Compute affected tests since last baseline commit
         id: affected
         if: steps.baseline.outputs.db != ''
+        env:
+          # Artifact-provided values reach the shell ONLY through env and are
+          # always quoted - never spliced into the script by the expression
+          # engine (shell/injection safety).
+          DB: ${{ steps.baseline.outputs.db }}
+          BASE_SHA: ${{ steps.baseline.outputs.base_sha }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
+          # The local harness that extracts this step body exports BASE/HEAD;
+          # CI sets BASE_SHA/HEAD_SHA above. The defaults never engage in CI.
+          BASE_SHA="${BASE_SHA:-${BASE:-}}"
+          HEAD_SHA="${HEAD_SHA:-${HEAD:-}}"
           bash tools/test-graph/affected.sh \
-            --db "${{ steps.baseline.outputs.db }}" \
-            --base "${{ steps.baseline.outputs.base_sha }}" \
-            --head "${{ github.sha }}" \
+            --db "$DB" \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
             --out target/test-graph/affected
           UT="$(cat target/test-graph/affected/ut.csv)"
           IT="$(cat target/test-graph/affected/it.csv)"
@@ -203,8 +241,8 @@ jobs:
           # typechange (file -> symlink) is a real change. Guards against hiding
           # a guarded-path change (S2/S8).
           CHANGED="$(git diff --no-renames --name-only --diff-filter=ADMRT \
-            "${{ steps.baseline.outputs.base_sha }}...${{ github.sha }}")" || {
-            echo "!! git diff ${{ steps.baseline.outputs.base_sha }}...${{ github.sha }} failed" >&2
+            "$BASE_SHA...$HEAD_SHA")" || {
+            echo "!! git diff $BASE_SHA...$HEAD_SHA failed" >&2
             exit 1; }
           # Blast-radius + inert definitions are shared with test-affected (G9).
           . tools/test-graph/pipeline-lib.sh
@@ -231,7 +269,7 @@ jobs:
           if [ "$BLAST" -eq 0 ] && [ -z "$UT" ] && [ -z "$IT" ]; then
             NONINERT=$(printf '%s\n' "$CHANGED" | grep -v '^[[:space:]]*$' | grep -vE "$INERT_RE" || true)
             if [ -z "$NONINERT" ]; then
-              echo "Nothing affected since ${{ steps.baseline.outputs.base_sha }} (docs-only) — baseline is already current."
+              echo "Nothing affected since $BASE_SHA (docs-only) — baseline is already current."
               echo "skip=1" >> "$GITHUB_OUTPUT"
             else
               FALLBACK_MODULES=$(printf '%s\n' "$CHANGED" | cut -d/ -f1 | grep '^dspace' | sort -u \
@@ -259,6 +297,10 @@ jobs:
         if: steps.baseline.outputs.db != '' && steps.affected.outputs.skip != '1'
         run: |
           cd "$GITHUB_WORKSPACE"
+          # S3 mirror of test-affected.yml: never trust reports committed into
+          # the checkout. Remove any TEST-*.xml already present so the S4
+          # backstop below counts only reports THIS run produced.
+          find . -path '*/target/*-reports/TEST-*.xml' -delete 2>/dev/null || true
           # Run reactor-wide rather than narrowing with -pl: a test in one module
           # can be impacted by a source change in another (e.g. Context.java in
           # dspace-api impacts org.dspace.app.rest.* in dspace-server-webapp), so
@@ -327,6 +369,29 @@ jobs:
             exit 1
           fi
           MISSING=0
+          # FQCN sidecar (MF-07): affected.sh also writes ut-fqcn.csv/it-fqcn.csv
+          # next to ut.csv/it.csv (comma-separated, like ut.csv). A simple name
+          # can be satisfied by ANOTHER module's class with the same name, so
+          # when the sidecar is present assert the exact FQCN. The simple-name
+          # loop below stays as the floor: an absent sidecar (old baseline
+          # artifact / older checkout) or a partial one must never make this
+          # assertion weaker than before. Tokens are matched literally:
+          # whitespace/CRLF around them is not trimmed, so a malformed sidecar
+          # fails closed (the producer emits clean comma-separated LF).
+          fqcn_check() { # $1=sidecar file, $2=CSV names it refines
+            if [ -z "$2" ] || [ ! -f "$1" ]; then return 0; fi
+            local fqcn
+            while IFS= read -r fqcn; do
+              [ -z "$fqcn" ] && continue
+              if ! printf '%s\n' "$REPORTS" | grep -qxF "$fqcn"; then
+                echo "!! no test report for affected FQCN: $fqcn"
+                MISSING=1
+              fi
+            done <<< "$(tr ',' '\n' < "$1")"
+            return 0
+          }
+          fqcn_check target/test-graph/affected/ut-fqcn.csv "$UT"
+          fqcn_check target/test-graph/affected/it-fqcn.csv "$IT"
           for name in $(printf '%s\n' "$UT" "$IT" | tr ',' '\n'); do
             [ -z "$name" ] && continue
             base="${name##*.}"
@@ -367,7 +432,10 @@ jobs:
           fi
 
       - name: Merge deltas into baseline
+        id: merge
         if: steps.baseline.outputs.db != '' && steps.affected.outputs.skip != '1'
+        env:
+          DB: ${{ steps.baseline.outputs.db }}
         run: |
           ARGS=("aggregate" "--out" "target/test-graph/root-index.sqlite")
           first=1
@@ -377,7 +445,7 @@ jobs:
           # baseline. Merging it is what let stale/volatile test keys accumulate
           # without bound. A narrowed run still merges onto the baseline.
           if [ "${{ steps.affected.outputs.prune }}" != "1" ]; then
-            ARGS+=(--db "${{ steps.baseline.outputs.db }}")
+            ARGS+=(--db "$DB")
             first=0
           fi
           for f in $(find target/test-graph/deltas -name 'delta-*.sqlite' | sort); do
@@ -402,25 +470,46 @@ jobs:
             fi
             ARGS+=(--test-classes "$test_classes")
           fi
-          bash tools/test-graph/run.sh "${ARGS[@]}" > target/test-graph/aggregate.log
-          tail -5 target/test-graph/aggregate.log
+          # Exit codes are handled explicitly:
+          #   0 -> publish below (Validate/Record/Upload are gated on index_ok)
+          #   3 -> an input index is legacy/incompatible. This is an
+          #        INFRASTRUCTURE condition, not a functional test failure:
+          #        keep the prior baseline, publish nothing, and do NOT advance
+          #        built-from.txt (an unchanged/half-built index under a new
+          #        built-from would be a false-green). The weekly full rebuild
+          #        (impact-index.yml) replaces a legacy baseline.
+          #   other -> hard failure: the job fails and nothing is published.
+          rc=0
+          bash tools/test-graph/run.sh "${ARGS[@]}" > target/test-graph/aggregate.log || rc=$?
+          tail -5 target/test-graph/aggregate.log || true
+          if [ "$rc" -eq 3 ]; then
+            echo "::warning title=impact-index infrastructure unusable::baseline index is legacy/incompatible (aggregate exit 3) - patch skipped, prior baseline kept, built-from.txt not advanced; run impact-index.yml to rebuild"
+            {
+              echo "### Merge Patch: index update skipped"
+              echo ""
+              echo "aggregate exited 3 (legacy/incompatible index format)."
+              echo "The prior baseline is kept and \`built-from.txt\` was NOT advanced."
+              echo "Run \`impact-index.yml\` (workflow_dispatch) to rebuild the baseline."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "index_ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$rc" -ne 0 ]; then
+            echo "!! aggregate failed (exit $rc)" >&2
+            exit "$rc"
+          fi
+          echo "index_ok=true" >> "$GITHUB_OUTPUT"
 
       - name: Validate patched index
-        if: steps.baseline.outputs.db != '' && steps.affected.outputs.skip != '1'
+        if: steps.baseline.outputs.db != '' && steps.affected.outputs.skip != '1' && steps.merge.outputs.index_ok == 'true'
         run: bash tools/test-graph/run.sh validate --db target/test-graph/root-index.sqlite
 
-      - name: Keep prior baseline when nothing was affected
-        if: steps.baseline.outputs.db != '' && steps.affected.outputs.skip == '1'
-        run: |
-          mkdir -p target/test-graph
-          cp "${{ steps.baseline.outputs.db }}" target/test-graph/root-index.sqlite
-
       - name: Record source commit
-        if: steps.baseline.outputs.db != ''
+        if: steps.merge.outputs.index_ok == 'true'
         run: echo "${{ github.sha }}" > target/test-graph/built-from.txt
 
       - name: Upload impact-index artifact
-        if: steps.baseline.outputs.db != ''
+        if: steps.merge.outputs.index_ok == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: impact-index

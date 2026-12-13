@@ -206,6 +206,10 @@ jobs:
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     env:
       MAVEN_OPTS: "-Xmx2048M"
+      # Provenance stamped into every partial index (phase-module.sh -> build
+      # --source-commit). Without it the merged index records "unknown" and a
+      # consumer cannot trust it for baseline-diff selection.
+      SOURCE_COMMIT: ${{ github.sha }}
       # Every module builds offline: `assemble` already installed the full
       # reactor with -Ptest-class-graph, so its test-side jars (surefire,
       # failsafe, jacoco agent, junit-platform) are all in the Maven cache.
