@@ -3,15 +3,17 @@
 - **Repository:** DSpace/DSpace as configured by the `DSpace` remote (the
   checkout also has `origin` = 4Science/DSpace and `vins-fork` =
   vins01-4science/DSpace). The branch tracks
-  `vins-fork/task/test-class-graph-phase0` at `3faa5f1e7b5`; the four commits
-  above it are local and not pushed.
+  `vins-fork/task/test-class-graph-phase0` at `9d7ce0099f3`; five commits are
+  pushed above `3faa5f1e7b5`.
 - **Branch:** `task/test-class-graph-phase0`.
-- **Re-verified at:** HEAD `9e7c6613c15` (2026-12-13), plus the published
-  `impact-index` artifact from run `37292277650` where explicitly marked.
+- **Re-verified at:** HEAD `9d7ce0099f3` (2026-12-13), plus the `impact-index`
+  artifacts from runs `37292277650` (legacy) and `49113938816` (format v1)
+  where explicitly marked.
 - **Sources deduplicated:** `ROUND3-ADVERSARIAL-REVIEW.md` (S1–S14),
   `ROUND4-FIX-PLAN.md` (S2/S5/S8/S3/S4, S1 deferred), an adversarial reading of
-  `SPEC.md`, `PLAN.md`, `BASELINE.md` and the current workflows, and the
-  M1–M3 implementation (`tools/test-graph/pom.xml` + `src/`).
+  `SPEC.md`, `PLAN.md`, `BASELINE.md` and the current workflows, the
+  M1–M3 implementation (`tools/test-graph/pom.xml` + `src/`), and the
+  GitHub Actions runs of 2026-12-13 plus ruleset `23280515`.
 - **Warning:** both review documents are historical. Several findings they list
   as open are already fixed at this HEAD; statuses below are re-checked against
   the code, not copied from the reviews. Where a check cannot be run locally the
@@ -126,22 +128,49 @@ unverified), `UNVERIFIED`.
 - **Owner milestone:** M2.
 - **Status:** OPEN.
 
-### MF-11 — P2: the published impact-index baseline is legacy, so the consumer forces the full reactor
+### MF-11 — P2: format-v1 baseline pickup is verified only for the selective UT path
 
-- **Evidence (measured from the published artifact, 2026-12-13):** artifact
-  `impact-index` from run `37292277650` (`Impact Index (baseline)`,
-  vins01-4science/DSpace, head `3faa5f1e7b5`, success). `root-index.sqlite` is
-  18,579,456 bytes; `PRAGMA user_version=0`; `meta` holds only
-  `reflection_model=1` (no `format_version`, `source_commit` or
-  `content_hash`); it contains 5,857 `cov_test` rows and 14,857 `class_refs`
-  rows. `built-from.txt` is `3faa5f1e7b587db6bf3074b52de4d172f049a0ae`. The new
-  consumer rejects it with exit 3 (`TestGraph.java:2085-2095`) and `affected.sh`
-  turns exit 3 into `force_full`, so every PR runs the full UT+IT reactor until
-  `impact-index.yml` republishes a `format_version=1` baseline.
-- **Why it matters:** conservative (never a false green), but selective
-  execution is effectively disabled and the PR gate pays the full cost.
+- **Evidence (measured from the artifacts, 2026-12-13):**
+  - *Legacy*: run `37292277650` (`Impact Index (baseline)`,
+    vins01-4science/DSpace, head `3faa5f1e7b5`, success). `root-index.sqlite`
+    18,579,456 bytes; `PRAGMA user_version=0`; `meta` holds only
+    `reflection_model=1`; 5,857 `cov_test` rows, 14,857 `class_refs`;
+    `built-from.txt` `3faa5f1e7b587db6bf3074b52de4d172f049a0ae`. The new
+    consumer rejects it with exit 3 (`TestGraph.java:2085-2095`) and
+    `affected.sh` turns exit 3 into `force_full`.
+  - *Format v1*: run `49113938816` (SUCCESS, ~16 min, tip `9d7ce0099f3`).
+    `root-index.sqlite` 51,650,560 bytes; `PRAGMA user_version=1`;
+    `meta.format_version=1`, `meta.source_commit=9d7ce0099f3`,
+    `meta.content_hash=71578f8337e4cca0fb237f9b41497fbf5ff654afd9cf704a55b793503c7a7266`;
+    5,184 `cov_test` rows, 27,975 `class_refs`; built-from `9d7ce0099f3`.
+- **Consumer check:** `affected.sh` on a `HEAD~5..HEAD` diff with the v1
+  artifact exits 0, sets no `force_full` and produces a valid UT selection;
+  `impacted --file ItemServiceImpl.java` exits 0 with 4,512 tests.
+- **Size note:** v1 is 51,650,560 bytes vs 18,579,456 legacy (2.78×), with
+  fewer `cov_test` rows and 27,975 vs 14,857 `class_refs` (1.88×). The cause is
+  not established here; the effect on upload/download time and artifact quota
+  is UNVERIFIED.
+- **PR-gate pickup:** verified for the selective UT path on PR #26 (throwaway,
+  base `task/test-class-graph-phase0` at `9d7ce0099f3`, head `344eb81eb9f`),
+  run `49119540425`: Test Affected (PR) SUCCESS in 4m31s over 31 reactor
+  modules. Baseline `49113938816` accepted with provenance "built from
+  9d7ce...", no fallback arm (no blast, `force_full` or touched-module),
+  UT-only selection of
+  `CollectionAdministratorsRequestItemStrategyTest`, IT empty. The test ran
+  (1 test, 0 failures, 2.9s) and produced
+  `TEST-org.dspace.app.requestitem.CollectionAdministratorsRequestItemStrategyTest.xml`;
+  S3/S4 passed and the FQCN was exact. The IT path, full-suite fallback and
+  merge-patch remain **UNVERIFIED**.
+- **Why it matters:** the legacy artifact is conservative (never a false
+  green), but selective execution is disabled and the PR gate pays the full
+  cost.
 - **Owner milestone:** M6 (rollout) / M1 (index format).
-- **Status:** OPEN. Needs one full baseline rebuild with the new format.
+- **Status:** OPEN (UT path verified). A Test Affected run on PR #25
+  (`49114358378`) completed with failure after 40:59 min on the *legacy*
+  baseline: full-reactor fallback and 2 test failures
+  (`SubmissionFormsControllerIT.preferLanguageTest`,
+  `VersionRestRepositoryIT.deleteVersionTest`). Runs `49113994373` and
+  `49114532560` were cancelled.
 
 ### MF-12 — P2: `tools/test-graph/README.md` still says there is no Maven module
 
@@ -152,6 +181,43 @@ unverified), `UNVERIFIED`.
 - **Owner milestone:** M1/M2.
 - **Status:** OPEN. The README is outside this documentation pass's `docs/`
   ownership.
+
+### MF-13 — P1: `gate-integrity` never starts on `pull_request_target`
+
+- **Evidence (2026-12-13):** on throwaway PRs #24/#25 every
+  `pull_request_target` workflow startup-fails with **0 jobs** in this
+  repository (`Gate integrity`, `Check for merge conflicts`), while
+  `pull_request` workflows run (Tooling checks: #24 SUCCESS in 2m9s, #25
+  SUCCESS in 3m21s). A minimal push-triggered probe workflow succeeded.
+  Running the real gate step locally against PR #24 exits 1 and prints
+  `::error::This PR modifies the test pipeline / gate itself` plus 71
+  protected paths; those match the PR files API exactly (filename +
+  previous_filename).
+- **Why it matters:** the gate logic is validated, but the required
+  `gate-integrity` check is never reported by the workflow, so the ruleset
+  cannot be satisfied by a normal run. It fails closed (blocked PRs) rather
+  than open, unless a bypass applies (bypass list UNVERIFIED).
+- **Owner milestone:** M6 (repository settings).
+- **Status:** OPEN. Cause unresolved; needs GitHub settings/support. No code
+  defect has been demonstrated.
+
+### MF-14 — P2: S1 enforcement is partial: no code-owner review requirement
+
+- **Evidence:** ruleset `23280515` "Require pipeline gate check" requires the
+  status checks `gate-integrity` and `affected-tests` only. It has no
+  `pull_request` rule, so review from code owners is not required even though
+  `.github/CODEOWNERS` exists. With MF-13, the required `gate-integrity` check
+  is also never produced.
+- **Severity rationale (P2, not P1):** `gate-integrity` is a required check
+  and, when it runs, rejects PRs touching protected paths (verified against PR
+  #24); no bypass of that check is demonstrated. The missing code-owner review
+  is a defense-in-depth gap, not a demonstrated gate bypass.
+- **Why it matters:** a PR touching `tools/`, `.github/` or `pom.xml` needs
+  only the two checks, not a CODEOWNER approval; S1's protection is weaker
+  than the in-tree design intends.
+- **Owner milestone:** M6 (repository settings).
+- **Status:** OPEN (external setting). Decide whether to add a `pull_request`
+  rule with "Require review from Code Owners".
 
 ---
 
@@ -172,7 +238,7 @@ MED/LOW/NIT→P2.
 
 | ID | Sev | Finding | Evidence that it is fixed at this HEAD | Status |
 | --- | --- | --- | --- | --- |
-| S1 | P0 | PR can rewrite its own gate workflow | `gate-integrity.yml` now runs on `pull_request_target` from the base branch; `.github/CODEOWNERS` protects `.github/`, `tools/`, `dspace-test-trace/`, `pom.xml`; harness S1 passes | **FIXED-IN-TREE** — branch-protection requirements are **UNVERIFIED** (need GitHub settings: required `gate-integrity` check + code-owner review) |
+| S1 | P0 | PR can rewrite its own gate workflow | `gate-integrity.yml` runs on `pull_request_target` from the base branch; `.github/CODEOWNERS` protects `.github/`, `tools/`, `dspace-test-trace/`, `pom.xml`; harness S1 passes; the real gate step rejects PR #24 (71 paths match the files API) | **FIXED-IN-TREE**, enforcement partial: ruleset `23280515` requires `gate-integrity` + `affected-tests` but not code-owner review (MF-14, P2), and `pull_request_target` workflows never start (0 jobs), so `gate-integrity` is never reported (MF-13, P1) |
 | S2 | P0 | `--diff-filter=ADMR` hides typechanges | `--no-renames --diff-filter=ADMRT` in `affected.sh:58,155`, `test-affected.yml:191`, `merge-patch.yml:205`; harness S2/S8 | **FIXED** |
 | S3 | P1 | Committed fake report satisfies the zero-report backstop | stale reports deleted before the run (`test-affected.yml:226`, mirror `merge-patch.yml:303`); zero-report backstop after it (`:269`) | **FIXED** (mirror gap closed: MF-08) |
 | S4 | P1 | Backstop is global, not per selected class | per-named-class assertion added (`test-affected.yml:305-343`, `merge-patch.yml` mirror); exact-FQCN sidecar check with simple-name floor; harness S4 | **FIXED** (residual MF-07 closed) |
@@ -210,9 +276,11 @@ modified by this reconciliation; `PLAN.md` changed only in checkbox lines.
 
 | Item | Why unverified | What is needed |
 | --- | --- | --- |
-| S1 enforcement | Branch protection and code-owner review are GitHub settings, not files | Confirm required `gate-integrity` check and "Require review from Code Owners" on the target branch |
-| Landing the four local commits | `gate-integrity.yml` rejects PRs touching `tools/`, `.github/` or `pom.xml`; `.github/CODEOWNERS` has a single owner (`@vins01-4science`); the branch is 4 ahead of `vins-fork/task/test-class-graph-phase0` and not pushed | Validate push, PR and approval on GitHub (self-approval rules included) |
-| CI timings, first feedback, fallback frequency | Need Actions run history | Read the target repository's Actions history and record it in `BASELINE.md` §7 |
+| S1 enforcement | Ruleset `23280515` requires `gate-integrity` + `affected-tests` only (read 2026-12-13); code-owner review is not required, and ruleset bypass actors were not inspected | Decide on a `pull_request` rule with "Require review from Code Owners"; inspect the bypass list |
+| `gate-integrity` startup | Every `pull_request_target` workflow startup-fails with 0 jobs; cause unknown | GitHub settings/support investigation (MF-13) |
+| Landing the branch | Push is verified (5 commits, tip `9d7ce0099f3`); merging the real branch PR under the ruleset is not | Open the real PR and merge (self-approval rules included) |
+| CI timings, first feedback, fallback frequency | Measured: baseline rebuild ~16 min, Tooling checks 2m9s/3m21s, selective Test Affected 4m31s (PR #26), full-reactor fallback 40:59 min (PR #25, run `49114358378`). Merge-patch timing and fallback frequency are still missing | Run merge-patch and collect fallback frequency across PR runs in `BASELINE.md` §7 |
+| Artifact-size impact | The format-v1 artifact is 2.78× the legacy size (51.7 vs 18.6 MB); transfer time and quota impact were not measured | Measure upload/download time and confirm the retention policy |
 | Recall / selection-ratio baseline | Needs the replay harness (M5) and full-suite results | Build the M5 replay harness |
 | Maven suite re-execution during this pass | Not run here: the `ctx_execute` sandbox fails with `context.db schema is version 10, expected 6`; the last Surefire reports (2026-12-13T13:22) are 162/162 green and no source is newer | Run `mvn -f tools/test-graph/pom.xml test` on a working shell |
 | Test-class counts (210 UT / 305 IT) | Not re-measured during this pass | Re-run `split-tests.sh` per module |

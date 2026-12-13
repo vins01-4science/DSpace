@@ -217,34 +217,56 @@ current worktree G6 fails; see §7.
 **515 test classes** total (heuristic classification by file name, same rule
 the sharding uses).
 
-### Published `impact-index` artifact (measured from the artifact, 2026-12-13)
+### Published `impact-index` artifacts (measured from the artifacts, 2026-12-13)
 
-Downloaded with `gh run download 37292277650 -n impact-index` from
-`vins01-4science/DSpace` (`Impact Index (baseline)`, head `3faa5f1e7b5`,
-2026-10-05):
+Both artifacts come from `vins01-4science/DSpace`. The legacy one is the schema
+described in §3; the format-v1 one is what the current consumer accepts.
 
-| Metric | Value |
-| --- | --- |
-| `root-index.sqlite` size | 18,579,456 bytes (≈18.6 MB; 17.7 MiB) |
-| `built-from.txt` | `3faa5f1e7b587db6bf3074b52de4d172f049a0ae` |
-| `cov_test` rows | 5,857 |
-| `class_refs` rows | 14,857 |
-| `PRAGMA user_version` | 0 |
-| `meta` | `reflection_model=1` only |
+| Metric | Legacy (run `37292277650`) | Format v1 (run `49113938816`) |
+| --- | --- | --- |
+| `root-index.sqlite` size | 18,579,456 bytes (≈18.6 MB; 17.7 MiB) | 51,650,560 bytes (≈51.7 MB; 49.3 MiB) |
+| `built-from.txt` | `3faa5f1e7b587db6bf3074b52de4d172f049a0ae` | `9d7ce0099f3` |
+| `cov_test` rows | 5,857 | 5,184 |
+| `class_refs` rows | 14,857 | 27,975 |
+| `PRAGMA user_version` | 0 | 1 |
+| `meta` | `reflection_model=1` only | `format_version=1`, `source_commit=9d7ce0099f3`, `content_hash=71578f8337e4cca0fb237f9b41497fbf5ff654afd9cf704a55b793503c7a7266` |
 
-The artifact is **LEGACY**: it has no `meta.format_version`/`source_commit`/
-`content_hash`, so the current consumer exits 3 and the PR gate falls back to
-the full reactor until a baseline is rebuilt with the new format (see
-`OPEN-FINDINGS.md` MF-11). The schema described in §3 is the legacy schema at
-the baseline commit; the current index format is summarized in `STATUS.md`.
+The legacy artifact was downloaded with
+`gh run download 37292277650 -n impact-index`; it was produced by
+`Impact Index (baseline)` at head `3faa5f1e7b5` on 2026-10-05.
+
+The format-v1 artifact was produced by run `49113938816` (`Impact Index
+(baseline)`, SUCCESS, ~16 min) at tip `9d7ce0099f3`, after Actions was
+re-enabled on the fork around 13:10 UTC on 2026-12-13.
+
+Consumer check against the format-v1 artifact: `affected.sh` on a
+`HEAD~5..HEAD` diff exits 0 with no `force_full` marker and a valid UT
+selection; `impacted --file ItemServiceImpl.java` exits 0 and returns 4,512
+tests. The PR gate accepted it on PR #26 (run `49119540425`, SUCCESS 4m31s):
+31 reactor modules, selective UT-only arm, no fallback arm, 1 test / 0
+failures in 2.9s. A Test Affected run on PR #25 (run `49114358378`) completed
+with failure after 40:59 min on the legacy baseline, after a full-reactor
+fallback (2 test failures). The IT path and merge-patch remain unverified (see
+`STATUS.md`).
+
+The legacy artifact has no `meta.format_version`/`source_commit`/`content_hash`,
+so the current consumer exits 3 and the PR gate falls back to the full reactor
+until it uses a format-v1 baseline (see `OPEN-FINDINGS.md` MF-11). The schema
+described in §3 is the legacy schema at the baseline commit; the current index
+format is summarized in `STATUS.md`.
 
 ### Not yet measured (requires CI run history)
 
-- Wall-clock duration of the full baseline rebuild, merge patch and PR gate.
-- First-feedback duration of `test-affected.yml`.
-- Fallback frequency.
+Measured so far: baseline rebuild ~16 min, Tooling checks 2m9s / 3m21s,
+selective Test Affected 4m31s (PR #26, run `49119540425`) and full-reactor
+Test Affected fallback 40:59 min (PR #25, run `49114358378`, completed with
+failure: legacy baseline rejected, 2 test failures).
 
-These need the Actions run history of the target repository.
+Still missing:
+
+- Wall-clock duration of the merge patch.
+- Fallback frequency across PR runs.
+- Cost of the 2.78× artifact-size growth on upload/download time and quota.
 
 The local regression harness is not blocked. At HEAD `9e7c6613c15`,
 run sequentially on 2026-12-13 (exit code in parentheses):

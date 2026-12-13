@@ -2,17 +2,19 @@
 
 - **Date:** 2026-12-13
 - **Branch:** `task/test-class-graph-phase0` (tracks
-  `vins-fork/task/test-class-graph-phase0` at `3faa5f1e7b5`)
-- **Local commits (4 feature commits, not pushed; plus this status update):**
-  `94e1d99de69`, `d782581f650`, `3652bda4444`, `9e7c6613c15`
+  `vins-fork/task/test-class-graph-phase0` at `9d7ce0099f3`; 5 commits pushed
+  above `3faa5f1e7b5`)
+- **Pushed commits:** `94e1d99de69`, `d782581f650`, `3652bda4444`,
+  `9e7c6613c15`, `9d7ce0099f3`
 - **Working tree:** uncommitted docs edits from this pass; untracked root review
   notes (`A2-REFERENCES.md`, `ROUND3-ADVERSARIAL-REVIEW.md`,
   `ROUND4-FIX-PLAN.md`)
-- **Published baseline:** `impact-index` artifact from run `37292277650`
-  (vins01-4science/DSpace, head `3faa5f1e7b5`): `root-index.sqlite`
-  18,579,456 bytes, 5,857 tests, 14,857 class refs. It is **legacy** (no
-  `meta.format_version`, `PRAGMA user_version=0`): the consumer exits 3, so the
-  PR gate runs the full reactor until a new baseline is published.
+- **Latest baseline artifact:** format-v1 `impact-index` from run `49113938816`
+  (SUCCESS, ~16 min, tip `9d7ce0099f3`): `root-index.sqlite` 51,650,560 bytes,
+  `meta.format_version=1`, `PRAGMA user_version=1`, 5,184 tests, 27,975 class
+  refs. The previous legacy artifact (run `37292277650`, 18,579,456 bytes,
+  5,857 tests, 14,857 refs, no `meta.format_version`) is kept in
+  `BASELINE.md` §7 for comparison.
 
 ## Milestones
 
@@ -52,21 +54,77 @@
 A concurrent run of the three harnesses produced one transient `R2 affected.sh
 run crashed`; sequential runs pass (root cause not investigated).
 
+## GitHub validation (2026-12-13)
+
+- **Actions:** had been disabled on the fork; re-enabled around 13:10 UTC on
+  2026-12-13. Push and `pull_request` workflows run afterwards.
+- **Push:** 5 commits to `vins-fork/task/test-class-graph-phase0`, tip
+  `9d7ce0099f3`.
+- **Impact Index (baseline), run `49113938816`:** SUCCESS in ~16 min. New
+  `root-index.sqlite`: 51,650,560 bytes, built-from `9d7ce0099f3`,
+  `meta.format_version=1`, `meta.source_commit=9d7ce0099f3`,
+  `meta.content_hash=71578f8337e4cca0fb237f9b41497fbf5ff654afd9cf704a55b793503c7a7266`,
+  `PRAGMA user_version=1`, 5,184 `cov_test` rows, 27,975 `class_refs`. The
+  previous legacy artifact was 18,579,456 bytes with 5,857 tests / 14,857 refs.
+- **Consumer:** `affected.sh` on a `HEAD~5..HEAD` diff with the new artifact
+  exits 0, sets no `force_full`, and produces a valid UT selection.
+  `impacted --file ItemServiceImpl.java` exits 0 with 4,512 tests.
+- **Tooling checks:** PR #24 SUCCESS in 2m9s (scheduler JUnit + shell harness +
+  workflow YAML); PR #25 SUCCESS in 3m21s.
+- **Test Affected (PR), full-reactor fallback:** run `49114358378` (PR #25,
+  branch `task/actions-probe`) COMPLETED WITH FAILURE at 13:59:11 after 40:59
+  min: it downloaded the legacy baseline `37292277650`, hit "unsupported index
+  format", forced the full reactor, and had 2 test failures
+  (`SubmissionFormsControllerIT.preferLanguageTest`,
+  `VersionRestRepositoryIT.deleteVersionTest`). Only runs `49113994373` and
+  `49114532560` were cancelled.
+- **Test Affected (PR), selective UT:** PR #26 (throwaway, base
+  `task/test-class-graph-phase0` at `9d7ce0099f3`, head `344eb81eb9f`), run
+  `49119540425`: SUCCESS in 4m31s over 31 reactor modules. Selective UT-only
+  arm for `CollectionAdministratorsRequestItemStrategyTest`, IT empty, no
+  fallback arm (baseline found, no blast, no `force_full`, no touched-module).
+  Baseline `49113938816` accepted with provenance "built from 9d7ce..."; 1
+  test executed, 0 failures, 2.9s; report
+  `TEST-org.dspace.app.requestitem.CollectionAdministratorsRequestItemStrategyTest.xml`;
+  S3/S4 passed; ut-fqcn exact. PR closed unmerged; branch and worktree
+  deleted.
+- **Gate integrity:** the real step, run locally against PR #24, exits 1 and
+  prints `::error::This PR modifies the test pipeline / gate itself` plus 71
+  protected paths; those match the PR files API exactly (filename +
+  previous_filename). However, every `pull_request_target` workflow
+  startup-fails with **0 jobs** in this repo (Gate integrity and Check for merge
+  conflicts), while `pull_request` workflows run. Cause unresolved; needs
+  GitHub settings/support. A minimal push-triggered probe workflow succeeded.
+- **Ruleset `23280515` "Require pipeline gate check":** requires status checks
+  `gate-integrity` and `affected-tests` only. It has no `pull_request` rule, so
+  code-owner review is not required and S1 enforcement is partial (MF-14, P2).
+- **Cleanup:** PRs #24/#25 closed unmerged; base ref `throwaway/base-3faa5f1`
+  and branch `task/actions-probe` deleted.
+
 ## Next actions (top 5)
 
-1. Rebuild the `impact-index` baseline with the new format (`impact-index.yml`)
-   so PRs stop falling back to the full reactor (MF-11).
-2. Parse Surefire/Failsafe reports per class in `WaveExecutor` and fail a
+1. Fix the `pull_request_target` startup failure so `gate-integrity` can report
+   (MF-13); needs GitHub settings/support.
+2. Exercise the remaining PR-gate paths with the v1 baseline: IT selection,
+   full-suite fallback and merge-patch (MF-11; the selective UT path is
+   verified by PR #26).
+3. Decide whether ruleset `23280515` should require code-owner review (S1,
+   MF-14).
+4. Parse Surefire/Failsafe reports per class in `WaveExecutor` and fail a
    selected-but-absent class instead of trusting the group exit code (MF-09).
-3. Wire the plan into `test-affected.yml` behind a default-off flag with
-   rollback, and add the AC01 compatibility test (M6, MF-06).
-4. Close the M0 gate: CI timings, analysis-vs-bootstrap, recall baseline,
-   packaging decision record, savings target (§9).
-5. Build M5 metrics + replay/shadow harness; then M4 parallel execution.
+5. Wire the plan into `test-affected.yml` behind a default-off flag with
+   rollback, and add the AC01 compatibility test (M6, MF-06); close the M0 gate
+   items (recall baseline, packaging decision, savings target) as they land.
 
 ## Blockers and open risks
 
+- `gate-integrity` never starts on `pull_request_target` (0 jobs), so the
+  required check is never reported; cause unresolved (MF-13).
+- Ruleset `23280515` requires `gate-integrity` and `affected-tests` but not
+  code-owner review (S1 partial, MF-14, P2).
+- PR-gate pickup of the format-v1 baseline is verified only for the selective
+  UT path; IT selection, full-suite fallback and merge-patch remain unverified
+  (MF-11).
 - M0 gate open while M1-M3 are delivered (MF-05).
-- Legacy published baseline disables selective execution until rebuilt (MF-11).
-- `gate-integrity.yml` + a single CODEOWNER protect `tools/`, `.github/` and
-  `pom.xml`: pushing/approving the four local commits on GitHub is unverified.
+- M2 group verdict can report a false green until reports are parsed per class
+  (MF-09).
