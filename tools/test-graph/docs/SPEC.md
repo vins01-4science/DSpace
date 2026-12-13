@@ -403,6 +403,8 @@ Resources may include:
 
 Parallel execution must not compromise test isolation.
 
+Worker capacity is per test type (UT and IT have separate capacities): a wave whose groups need a test type with zero configured capacity is rejected as a whole before any group runs, so the results of already executed groups are never discarded.
+
 Concurrent Maven workers must not share the same `target/` directory or external services (DB, Solr, fixed ports) without explicit workspace/container isolation; prefer Maven's native reactor parallelism (`-T`) where safe.
 
 ## 10. CI Integration

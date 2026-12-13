@@ -14,9 +14,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * Deterministic concurrency tests for the M4 integration of {@link WaveExecutor}
@@ -138,37 +140,96 @@ class WaveExecutorParallelTest {
     }
 
     @RepeatedTest(10)
-    void aFailedGroupReleasesItsResourcesForTheNextGroup() {
+    @Timeout(TIMEOUT_SECONDS + 5)
+    void aFailedGroupReleasesItsResourcesForTheNextGroup() throws Exception {
         WorkerPool.Config config = new WorkerPool.Config(2, 2, 0);
         ResourceLockManager locks = new ResourceLockManager();
         ResourceDescriptor shared = ResourceDescriptor.fixedPort(8080);
-        CountDownLatch failedRan = new CountDownLatch(1);
+        CountDownLatch firstHolding = new CountDownLatch(1);
+        CountDownLatch secondResolved = new CountDownLatch(1);
+        AtomicBoolean secondRan = new AtomicBoolean();
 
         TestRunner runner = task -> {
             if (task.identity().module().equals("m1")) {
-                failedRan.countDown();
+                firstHolding.countDown();
+                // Fail only once the second group is really blocked on the
+                // resource m1 holds: a group that fails before acquiring the
+                // lock would not prove the release happens on the failure path.
+                awaitQueued(locks, shared, secondResolved);
                 throw new IllegalStateException("boom");
             }
+            secondRan.set(true);
             return doneFor(task);
         };
-        ResourceResolver resolver = group -> Set.of(shared);
+        ResourceResolver resolver = group -> {
+            if (group.module().equals("m2")) {
+                try {
+                    // Do not race m1 for the lock: m2 only tries to acquire it
+                    // after m1 already holds it.
+                    if (!firstHolding.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("m1 never acquired the resource");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+                secondResolved.countDown();
+            }
+            return Set.of(shared);
+        };
 
-        List<TestExecutionResult> results = new WaveExecutor(runner, config, locks, resolver)
-                .execute(twoUnitGroups());
+        // The dispatcher is a daemon thread: if a failed group ever leaked its
+        // lock, the bounded get below fails the test instead of hanging it.
+        ExecutorService dispatcher = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "wave-dispatcher");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            Future<List<TestExecutionResult>> outcome = dispatcher.submit(
+                    () -> new WaveExecutor(runner, config, locks, resolver)
+                            .execute(twoUnitGroups()));
+            List<TestExecutionResult> results = outcome.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
-        assertEquals(0, failedRan.getCount());
-        assertEquals(2, results.size());
-        TestExecutionResult failed = results.stream()
-                .filter(result -> result.identity().module().equals("m1"))
-                .findFirst()
-                .orElseThrow();
-        TestExecutionResult done = results.stream()
-                .filter(result -> result.identity().module().equals("m2"))
-                .findFirst()
-                .orElseThrow();
-        assertEquals(ExecutionState.FAILED, failed.state());
-        assertEquals(ExecutionState.DONE, done.state(),
-                "m2 must run after m1 released the shared resource");
+            assertTrue(secondRan.get(), "m2 must run after m1 released the shared resource");
+            assertEquals(2, results.size());
+            TestExecutionResult failed = results.stream()
+                    .filter(result -> result.identity().module().equals("m1"))
+                    .findFirst()
+                    .orElseThrow();
+            TestExecutionResult done = results.stream()
+                    .filter(result -> result.identity().module().equals("m2"))
+                    .findFirst()
+                    .orElseThrow();
+            assertEquals(ExecutionState.FAILED, failed.state());
+            assertEquals(ExecutionState.DONE, done.state(),
+                    "m2 must run after m1 released the shared resource");
+        } finally {
+            dispatcher.shutdownNow();
+        }
+    }
+
+    /**
+     * Waits until the group resolved the shared resource and its thread is
+     * queued on the lock, so the caller is known to hold it at that point.
+     */
+    private static void awaitQueued(
+            ResourceLockManager locks, ResourceDescriptor resource, CountDownLatch resolved) {
+        try {
+            assertTrue(resolved.await(TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                    "the second group must reach the shared resource");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+        while (locks.queuedThreads(resource) == 0) {
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException(
+                        "the second group never blocked on the shared resource");
+            }
+            Thread.onSpinWait();
+        }
     }
 
     @RepeatedTest(10)
@@ -247,6 +308,84 @@ class WaveExecutorParallelTest {
         } finally {
             Thread.interrupted();
         }
+    }
+
+    @Test
+    void aWaveNeedingAZeroCapacityTypeIsRejectedBeforeAnyGroupRuns() {
+        WorkerPool.Config config = new WorkerPool.Config(1, 1, 0);
+        AtomicInteger executions = new AtomicInteger();
+        TestRunner runner = task -> {
+            executions.incrementAndGet();
+            return doneFor(task);
+        };
+
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class,
+                () -> new WaveExecutor(runner, config).execute(wave(
+                        candidate("m1", "org.dspace.a.ATest", TestType.UNIT),
+                        candidate("m1", "org.dspace.a.AIT", TestType.INTEGRATION))));
+
+        assertTrue(error.getMessage().contains("INTEGRATION"), error.getMessage());
+        assertEquals(0, executions.get(),
+                "a group that already ran must never be discarded by a later submission failure");
+    }
+
+    @RepeatedTest(10)
+    void interruptWithAFullWindowKeepsTheAlreadySubmittedGroupsResults() {
+        WorkerPool.Config config = new WorkerPool.Config(2, 2, 0);
+        CountDownLatch firstThrew = new CountDownLatch(1);
+        CountDownLatch secondRan = new CountDownLatch(1);
+        TestRunner runner = task -> {
+            if (task.identity().module().equals("m1")) {
+                firstThrew.countDown();
+                throw new InterruptedException("stopped");
+            }
+            try {
+                assertTrue(firstThrew.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw e;
+            }
+            secondRan.countDown();
+            return doneFor(task);
+        };
+
+        try {
+            List<TestExecutionResult> results =
+                    new WaveExecutor(runner, config).execute(twoUnitGroups());
+
+            assertTrue(Thread.currentThread().isInterrupted(),
+                    "the interrupt flag must be restored on the caller");
+            assertEquals(0, secondRan.getCount(),
+                    "the group submitted before the interrupt must still run");
+            assertEquals(2, results.size(), "no submitted group may lose its result");
+            assertEquals(ExecutionState.FAILED, results.get(0).state());
+            assertEquals(ExecutionState.DONE, results.get(1).state());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @RepeatedTest(10)
+    void aMixedWaveRunsUnitAndIntegrationGroupsOnTheirOwnCapacities() {
+        WorkerPool.Config config = new WorkerPool.Config(2, 1, 1);
+        CyclicBarrier bothRunning = new CyclicBarrier(2);
+        Set<TestType> started = ConcurrentHashMap.newKeySet();
+        TestRunner runner = task -> {
+            started.add(task.testType());
+            // Reaching the barrier needs one unit and one integration worker
+            // at the same time: a single shared capacity times out.
+            bothRunning.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return doneFor(task);
+        };
+
+        List<TestExecutionResult> results = new WaveExecutor(runner, config).execute(wave(
+                candidate("m1", "org.dspace.a.ATest", TestType.UNIT),
+                candidate("m1", "org.dspace.a.AIT", TestType.INTEGRATION)));
+
+        assertEquals(Set.of(TestType.UNIT, TestType.INTEGRATION), started);
+        assertEquals(2, results.size());
+        assertTrue(results.stream().allMatch(result -> result.state() == ExecutionState.DONE));
     }
 
     @Test

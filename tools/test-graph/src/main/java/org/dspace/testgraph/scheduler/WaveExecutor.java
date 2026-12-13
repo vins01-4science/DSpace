@@ -39,14 +39,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * with separate UNIT and INTEGRATION capacities instead of running them one by
  * one. Submission is bounded by the pool capacity, results are still sorted by
  * identity, and a worker failure keeps the FAILED propagation of the sequential
- * path. A further overload injects a {@link ResourceLockManager} and a
+ * path. A wave that needs a test type with zero configured capacity is rejected
+ * with {@link IllegalArgumentException} before any group is submitted, so the
+ * failure is atomic and no executed group's result is ever discarded. A further
+ * overload injects a {@link ResourceLockManager} and a
  * {@link ResourceResolver}: the worker acquires the group's exclusive resources
  * before running it, so groups sharing a resource serialize while unrelated
  * groups run in parallel. The original constructors keep the sequential
  * behavior, including its interrupt semantics (an interrupt stops dispatching
  * the remaining groups); in pool mode an interrupt stops new submissions, the
  * flag is restored on the caller, and groups already submitted run to
- * completion, as documented by {@link WorkerPool}.</p>
+ * completion, as documented by {@link WorkerPool}. Interrupt bookkeeping is
+ * per group: a group only clears an interrupt it turned into a FAILED result
+ * itself and never touches an unrelated interrupt of the pooled thread.</p>
  *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
@@ -170,11 +175,16 @@ public final class WaveExecutor implements WaveDispatcher {
     }
 
     /**
-     * Submits groups to a bounded worker pool. At most one pool capacity worth
-     * of groups is in flight, so an interrupt stops submitting new groups
-     * instead of queueing the whole wave; futures already submitted are still
-     * awaited (they cannot be un-submitted) before the interrupt flag is
-     * restored on the caller.
+     * Submits groups to a bounded worker pool. The wave is validated against
+     * the configured capacities first: a group whose test type has zero
+     * capacity rejects the whole wave before anything runs, so a group that
+     * already executed can never be discarded by a later submission failure.
+     * At most one pool capacity worth of groups is in flight, so an interrupt
+     * stops submitting new groups instead of queueing the whole wave; futures
+     * already submitted are still awaited (they cannot be un-submitted) before
+     * the interrupt flag is restored on the caller. Each group carries its own
+     * interrupt flag, so one group can never clear the interrupt of another
+     * group's worker thread.
      */
     private List<TestExecutionResult> dispatchThroughPool(
             List<ExecutionCandidate> candidates) {
@@ -182,10 +192,8 @@ public final class WaveExecutor implements WaveDispatcher {
         if (groups.isEmpty()) {
             return List.of();
         }
+        validateCapacities(groups);
 
-        AtomicBoolean workerInterrupted = new AtomicBoolean();
-        WorkerPool.GroupWorker worker =
-                group -> executePooledGroup(group, workerInterrupted);
         int window = poolConfig.unitCapacity() + poolConfig.integrationCapacity();
         boolean interrupted = false;
         List<TestExecutionResult> results = new ArrayList<>();
@@ -196,7 +204,14 @@ public final class WaveExecutor implements WaveDispatcher {
             while (true) {
                 while (!interrupted && next < groups.size() && inFlight.size() < window) {
                     ModuleExecutionGroup group = groups.get(next++);
-                    inFlight.add(new Submitted(group, pool.submit(group, worker)));
+                    // One flag per group: a later group must never clear the
+                    // interrupt of an unrelated group's worker thread.
+                    AtomicBoolean groupInterrupted = new AtomicBoolean();
+                    inFlight.add(new Submitted(
+                            group,
+                            groupInterrupted,
+                            pool.submit(group,
+                                    submitted -> executePooledGroup(submitted, groupInterrupted))));
                 }
                 if (inFlight.isEmpty()) {
                     break;
@@ -218,7 +233,7 @@ public final class WaveExecutor implements WaveDispatcher {
                     results.addAll(failedGroup(
                             current.group().identities(), "group was cancelled"));
                 }
-                if (workerInterrupted.get()) {
+                if (current.interrupted().get()) {
                     interrupted = true;
                 }
             }
@@ -229,6 +244,26 @@ public final class WaveExecutor implements WaveDispatcher {
         results.sort((left, right) ->
                 TestIdentity.DETERMINISTIC_ORDER.compare(left.identity(), right.identity()));
         return List.copyOf(results);
+    }
+
+    /**
+     * Refuses a wave that needs a test type with zero worker capacity before
+     * anything is submitted: {@link WorkerPool#submit} would reject that group
+     * later, after other groups of the wave already ran, and their results
+     * would be lost. Rejecting the whole wave up front keeps the failure
+     * atomic.
+     */
+    private void validateCapacities(List<ModuleExecutionGroup> groups) {
+        for (ModuleExecutionGroup group : groups) {
+            int capacity = group.testType() == TestType.UNIT
+                    ? poolConfig.unitCapacity()
+                    : poolConfig.integrationCapacity();
+            if (capacity == 0) {
+                throw new IllegalArgumentException(
+                        "no worker capacity configured for " + group.testType()
+                                + " (module " + group.module() + ")");
+            }
+        }
     }
 
     /**
@@ -262,7 +297,7 @@ public final class WaveExecutor implements WaveDispatcher {
                     workerInterrupted);
         } catch (InterruptedException e) {
             workerInterrupted.set(true);
-            // The interrupt was consumed into a FAILED result and the shared
+            // The interrupt was consumed into a FAILED result and this group's
             // flag: clearing it keeps the pooled thread usable for queued work.
             Thread.interrupted();
             return failedGroup(group.identities(), describe(e));
@@ -296,6 +331,7 @@ public final class WaveExecutor implements WaveDispatcher {
 
     private record Submitted(
             ModuleExecutionGroup group,
+            AtomicBoolean interrupted,
             CompletableFuture<List<TestExecutionResult>> future) {
     }
 
