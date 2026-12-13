@@ -23,6 +23,8 @@ import org.springframework.lang.NonNull;
  * The list will include all members of the administrators group.  If the
  * resulting list is empty, delegates to {@link RequestItemHelpdeskStrategy}.
  *
+ * <p>Comment-only change: exercises the affected-tests workflow; no behavior change.</p>
+ *
  * @author Mark H. Wood <mwood@iupui.edu>
  */
 public class CollectionAdministratorsRequestItemStrategy
