@@ -185,6 +185,19 @@ class ReportAggregatorTest {
     }
 
     @Test
+    void anIdentityOfAnotherModuleIsRejectedInsteadOfReadingThisModulesReports() throws Exception {
+        writeReport("dspace-api", TestType.UNIT, "org.dspace.a.ATest", passingSuite("ATest"));
+        ReportAggregator aggregator = new ReportAggregator(root);
+        TestIdentity foreign = identity("dspace-other", "org.dspace.a.ATest");
+
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class,
+                () -> aggregator.aggregate("dspace-api", TestType.UNIT, List.of(foreign), 0));
+
+        assertTrue(error.getMessage().contains("dspace-other"), error.getMessage());
+    }
+
+    @Test
     void producesDeterministicResultsForPermutedIdentities() throws Exception {
         writeReport("dspace-api", TestType.UNIT, "org.dspace.a.ATest", passingSuite("ATest"));
         writeReport("dspace-api", TestType.UNIT, "org.dspace.b.BTest", failingSuite("BTest"));
@@ -221,15 +234,15 @@ class ReportAggregatorTest {
     void processVerdictMergeIsConservative() {
         assertEquals(
                 ExecutionState.FAILED,
-                ReportAggregator.mergeWithProcessVerdict(ExecutionState.DONE, 1));
+                TestReportLocator.mergeWithProcessVerdict(ExecutionState.DONE, 1));
         assertEquals(
                 ExecutionState.FAILED,
-                ReportAggregator.mergeWithProcessVerdict(ExecutionState.FAILED, 0));
+                TestReportLocator.mergeWithProcessVerdict(ExecutionState.FAILED, 0));
         assertEquals(
                 ExecutionState.SKIPPED,
-                ReportAggregator.mergeWithProcessVerdict(ExecutionState.SKIPPED, 0));
+                TestReportLocator.mergeWithProcessVerdict(ExecutionState.SKIPPED, 0));
         assertEquals(
                 ExecutionState.DONE,
-                ReportAggregator.mergeWithProcessVerdict(ExecutionState.DONE, 0));
+                TestReportLocator.mergeWithProcessVerdict(ExecutionState.DONE, 0));
     }
 }
