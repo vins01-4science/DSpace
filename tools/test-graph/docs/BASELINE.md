@@ -271,20 +271,22 @@ Still missing:
 - Fallback frequency across PR runs.
 - Cost of the 2.78× artifact-size growth on upload/download time and quota.
 
-The local regression harness is not blocked. At HEAD `e28495bc508`,
-run sequentially on 2026-12-13 (exit code in parentheses):
+The local regression harness is not blocked. At HEAD `a25a9415455`,
+run sequentially on 2026-12-14 (exit code in parentheses):
 
 | Command | Last result |
 | --- | --- |
 | `bash tools/test-graph/tests/run-index-checks.sh` | 167 passed, 0 failed (0) |
 | `bash tools/test-graph/tests/run-spring-annotation-checks.sh` | 8 passed, 0 failed (0) |
-| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED, 204 PASS lines (0) |
+| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED, 205 PASS lines (0) |
+| `bash tools/test-graph/tests/run-merge-patch-checks.sh` | merge-patch probe: all checks passed (0) |
 
-The scheduler JUnit suite has 344 tests with 0 failures, 0 errors and 0 skips
+The scheduler JUnit suite has 525 tests with 0 failures, 0 errors and 0 skips
 (`mvn -f tools/test-graph/pom.xml test`, re-executed on the merged tree
-2026-12-13). Running the three harnesses concurrently produced one transient
-`R2 affected.sh run crashed`; the root cause was not investigated and it is not
-reproduced by sequential runs. G6 passes in the current worktree.
+2026-12-14). Running the three harnesses concurrently produced one transient
+`R2 affected.sh run crashed` in an earlier pass; the root cause was not
+investigated and it is not reproduced by sequential runs. G6 passes in the
+current worktree.
 
 ## 8. Gap analysis against `SPEC.md`
 

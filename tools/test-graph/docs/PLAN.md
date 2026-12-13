@@ -249,7 +249,7 @@ Introduce persistent execution history without external commercial dependencies.
 - [x] Calculate failure frequency.
 - [x] Detect potentially flaky tests.
 - [x] Introduce configurable risk scoring.
-- [ ] Use historical duration for scheduling.
+- [x] Use historical duration for scheduling.
 
 ### Suggested classes
 
@@ -298,8 +298,8 @@ Improve execution throughput while preserving Integration Test isolation.
 - [ ] Identify shared IT resources.
 - [x] Implement resource metadata.
 - [x] Implement resource locks.
-- [ ] Aggregate Surefire reports.
-- [ ] Aggregate Failsafe reports.
+- [x] Aggregate Surefire reports.
+- [x] Aggregate Failsafe reports.
 - [x] Handle worker failures.
 - [ ] Preserve reproducible execution plans.
 
@@ -343,12 +343,12 @@ Validate the effectiveness of selective execution before enforcing it as the onl
 - [x] Add precision calculation (reported, not gated) and selection ratio.
 - [x] Add recall evaluation with rerun-based ground truth (flaky failures separated) and the Clopper-Pearson lower bound.
 - [x] Add full-suite comparison.
-- [ ] Build the historical-replay harness (past merged PRs at known SHAs, selective vs. full).
+- [x] Build the historical-replay harness (past merged PRs at known SHAs, selective vs. full).
 - [x] Write the validation protocol (minimum corpus size, sampling rule, window, root-cause taxonomy for false negatives) before measuring.
-- [ ] Budget shadow-mode CI cost, sample rate and timeouts.
-- [ ] Publish JSON reports.
-- [ ] Add GitHub Actions artifacts.
-- [ ] Introduce shadow execution mode.
+- [x] Budget shadow-mode CI cost, sample rate and timeouts.
+- [x] Publish JSON reports.
+- [x] Add GitHub Actions artifacts.
+- [x] Introduce shadow execution mode.
 
 ### Required metrics
 
@@ -405,15 +405,15 @@ tools/test-graph/tests/run-local-checks.sh
 
 - [x] Add execution-plan generation.
 - [x] Add the feature flag (default off) and document rollback.
-- [ ] Execute per-module/type Maven runs from the plan.
+- [x] Execute per-module/type Maven runs from the plan.
 - [ ] Validate baseline provenance (source, branch, `built-from`); fall back to full suite if unverifiable.
 - [ ] Compute the diff from `built-from`; fall back when shallow fetch cannot resolve it.
-- [ ] Define and test the failure policy (all planned runs execute; gate fails on any failure).
-- [ ] Aggregate results.
+- [x] Define and test the failure policy (all planned runs execute; gate fails on any failure).
+- [x] Aggregate results.
 - [x] Preserve full-suite fallback.
 - [x] Preserve baseline index retrieval.
 - [ ] Preserve incremental index maintenance.
-- [ ] Publish execution metrics.
+- [x] Publish execution metrics.
 - [ ] Add workflow-level timeouts.
 - [ ] Validate cancellation and retry behavior.
 

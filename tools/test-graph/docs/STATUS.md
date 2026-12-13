@@ -1,14 +1,15 @@
 # Test-Graph Status
 
-- **Date:** 2026-12-13
+- **Date:** 2026-12-14
 - **Branch:** `task/test-class-graph-phase0` (tracks
   `vins-fork/task/test-class-graph-phase0`)
-- **Tip:** code tip `e28495bc508` (the M4, M5 and M6 feature branches merged
-  on top of `1a790baa8c6`), plus documentation commits on top (HEAD). The
-  branch was force-pushed to `vins-fork` on 2026-12-13, dropping the two
+- **Tip:** code tip `a25a9415455` (the M2-M6 feature branches and fixes
+  merged on top of `1a790baa8c6`), plus documentation commits on top (HEAD).
+  The branch was force-pushed to `vins-fork` on 2026-12-13, dropping the two
   throwaway probe commits `5a98b153c6f`, `dcb5cb773fe` from the remote. The
   GitHub evidence sections below were measured at the
-  `9d7ce0099f3`/`1a790baa8c6` snapshot.
+  `9d7ce0099f3`/`1a790baa8c6` snapshot; no new GitHub run was made for this
+  pass.
 - **Working tree:** the documentation changes of this pass are committed;
   untracked local notes: `A2-REFERENCES.md`, `ROUND3-ADVERSARIAL-REVIEW.md`,
   `ROUND4-FIX-PLAN.md` at the root and `tools/test-graph/docs/HANDOFF.md`
@@ -21,32 +22,48 @@
 
 ## Milestones
 
-| Milestone | Status | Verified state and what is missing (2026-12-13) |
+| Milestone | Status | Verified state and what is missing (2026-12-14) |
 | --- | --- | --- |
 | M0 Baseline | **PARTIAL** | `BASELINE.md` §§1-9; inspections done. **Missing:** CI timings, analysis-vs-bootstrap measurement, recall/selection-ratio baseline, packaging decision record, savings target/go-no-go (`PLAN.md` M0 L68-L72; MF-05). M1-M6 shipped while the gate is open. |
 | M1 Execution plan model | **PARTIAL** | Plan model, serializer, validator, builder and `PlanCommand` (19 tests) delivered. **Missing:** the packaging model decided in M0 (L104); `TestGraph` consuming `(module, FQCN)` directly - `PlanCommand` reads the `affected.sh` CSV sidecars and the workflow re-derives modules with `find` (L105). |
-| M2 Speculative scheduler | **PARTIAL** | `SpeculativeScheduler`, `WaveExecutor`, `CandidateMerger`, `MavenTestRunner`/`MavenRunnerAdapter` + tests; MF-09 is fixed in the scheduler (per-class verdicts, purge, confinement, 64 MB cap). **Missing:** fast/deep/risk-enrichment selection and asynchronous analysis orchestration (L179-L182); nothing outside the scheduler package references it. |
-| M3 Historical intelligence | **PARTIAL** | `TestHistoryRepository` (separate SQLite, versioned schema, 21 tests), `FlakyTestAnalyzer`, `RiskScorer`, `PriorityCalculator`. **Missing:** L252 and DoD L283 - the scheduler never calls them; `PriorityCalculator` implements `P(failure)*impact`, not the SPEC §5.3 `Risk/max(duration,min)`; retention is caller-owned. |
-| M4 Parallel/resource-aware | **PARTIAL** | `WorkerPool`, `ModuleExecutionGroup`, `ResourceDescriptor`, `ResourceLockManager` + tests (merge `15d2d17f1a1`). **Missing:** integration into `SpeculativeScheduler`/`WaveExecutor`; shared IT resource identification (L298); Surefire/Failsafe report aggregation (L301-L302); reproducibility under parallelism (L304); the IT collision DoD (L329) has no validation run. |
-| M5 Metrics/shadow/replay | **PARTIAL** | All 13 SPEC §11 metrics computed, `RecallStatistics`, `ShadowComparison`, `CorpusManifest`, `VALIDATION-PROTOCOL.md` + tests (merge `3c8984078f1`). **Missing:** replay harness (L346), configured cost/sample/timeouts (L348), JSON publication and artifact (L349-L350), shadow execution mode (L351), the M5 DoD (0 unexplained FN, 99% Clopper-Pearson bound). Nothing is published; `MavenTestRunner` records duration 0. |
-| M6 CI rollout | **PARTIAL** | `TEST_GRAPH_PLAN` (default `false`), plan generation + artifact upload with `continue-on-error`, AC01/AC02 probes (merge `e28495bc508`). **Missing:** plan consumer (L408), diff from `built-from` (L410), failure policy (L411), result aggregation (L412), metrics publication (L416), cancellation/retry validation (L418). The plan decides nothing: the legacy arms still run. |
+| M2 Speculative scheduler | **PARTIAL** | `SpeculativeScheduler`, `WaveExecutor` (pool-dispatch overloads with independent UT/IT capacities), `CandidateMerger`, `MavenTestRunner`/`MavenRunnerAdapter` + tests; MF-09 is fixed in the scheduler (per-class verdicts, purge, confinement, 64 MB cap). **Missing:** fast/deep selection and asynchronous analysis orchestration (L179-L182). It now has a production caller through `ExecuteCommand` (M6, sequential dispatch). |
+| M3 Historical intelligence | **PARTIAL** | `TestHistoryRepository` (separate SQLite, versioned schema, 22 tests), `FlakyTestAnalyzer`, `RiskScorer`, `PriorityCalculator` (now SPEC §5.3 `Risk/max(duration,min)`), `RiskEnrichmentStage`, `RetentionPolicy`; the scheduler ranks each wave by priority and deprioritizes flaky tests without ever excluding them; `ExecuteCommand --history/--retention` is the production caller. **Missing:** `test-affected.yml` does not pass `--history`; the service-criticality data source is undecided; history survival across the weekly index rebuild is not wired. |
+| M4 Parallel/resource-aware | **PARTIAL** | `WorkerPool`, `ModuleExecutionGroup`, `ResourceDescriptor`, `ResourceLockManager`, `ResourceResolver`, `ReportAggregator` + tests; `WaveExecutor` has pool-dispatch overloads (validating wave capacity up front, optionally injecting locks/resolver) and aggregates Surefire/Failsafe reports through the shared `TestReportLocator`. **Missing:** shared IT resource identification (no production resolver), the IT collision DoD validation (L329), reproducibility under parallelism (L304), `-T`; `ExecuteCommand` uses the sequential dispatch (no pool config) and the scheduler keeps its drain lock deliberately (documented in the class javadoc, `9f09d0a8500`). |
+| M5 Metrics/shadow/replay | **PARTIAL** | All 13 SPEC §11 metrics computed, `RecallStatistics`, `ShadowComparison`, `CorpusManifest`, `ReplayHarness`, `ShadowReportCommand`, `VALIDATION-PROTOCOL.md`, `.github/workflows/shadow-validation.yml` (10% sample, 20 runs/month cap, 360-min timeout, fail-open) + tests. **Missing:** a real corpus execution and measured recall, the M5 DoD (0 unexplained FN, 99% Clopper-Pearson bound). No live shadow run has been made. |
+| M6 CI rollout | **PARTIAL** | `TEST_GRAPH_PLAN` (default `false`), plan generation + artifact upload, AC01/AC02 probes, and the plan consumer: `ExecuteCommand` executes the plan through `WaveExecutor` + `MavenTestRunner`, writes results/metrics JSON atomically and uploads them; the plan path implements the all-runs-execute failure policy (commits `9ca8ab778e8`, `c2bfde9893d`, `c8bbfabe8f0`). **Missing:** live enablement/verification, diff from `built-from` (L410), `gate-integrity` provenance (L409), cancellation/retry validation (L418); the legacy arms still run. |
 
-## Remaining work vs PLAN/SPEC (2026-12-13)
+## Remaining work vs PLAN/SPEC (2026-12-14)
 
-Ranked from the verified SPEC and PLAN gap analyses (2026-12-13); row-level
+Ranked from the verified SPEC and PLAN gap analyses (2026-12-14); row-level
 mapping in `TRACEABILITY.md` §5-§6, findings in `OPEN-FINDINGS.md`.
 
-1. **The plan has no consumer.** `execution-plan.json` is generated and uploaded behind the flag but never read; `MavenRunnerAdapter`, `MavenTestRunner` and `WaveExecutor` have no production caller. SPEC §10-PR4, §4.6-2, AC04; PLAN M6 L408, M1 L105 (MF-15).
-2. **No shadow/replay validation.** No shadow job, no replay harness, no corpus run, no published report; the recall lower bound (§13-QG5) is unmeasured. SPEC §11-SHADOW/CORPUS/GATE, AC10; PLAN M5 L346, L349-L351.
-3. **M0 gate is open.** No analysis-vs-bootstrap report, recall baseline, packaging decision or savings target; M1-M6 shipped anyway (PLAN M0 L68-L72, DoD L92; MF-05).
-4. **M4 primitives are not integrated.** `WorkerPool`/`ResourceLockManager`/`ResourceDescriptor`/`ModuleExecutionGroup` are referenced only from their own package and tests; no report aggregator, no IT collision validation (PLAN M4 L298, L301-L302, L304, L329; AC08).
-5. **M3 history is not used by scheduling.** `TestHistoryRepository`, `RiskScorer` and `PriorityCalculator` are isolated, and the priority formula differs from SPEC §5.3 (PLAN M3 L252, DoD L283; MF-19).
-6. **Metrics are never produced or published.** All 13 are computed in unit tests only; no metrics artifact exists and durations are always 0 (SPEC §11, AC09; PLAN M5 L349-L350, M6 L416; MF-02 residual).
-7. **§13.1 failure policy lives only in scheduler code.** The executable gate has single Maven invocations per arm; no aggregation and no "all planned runs execute" policy (SPEC §13.1-FAIL; PLAN M6 L411; MF-17).
-8. **Database migrations are unmapped.** `.sql` is unclassified, so the gate falls back to touched modules or the full reactor (SPEC §8; MF-03; no PLAN task).
-9. **The gate diffs from the PR base, not the index `built-from`.** Provenance is validated for ancestry only (SPEC §13.1-DIFF; PLAN M6 L410; MF-16).
-10. **`gate-integrity` does not validate index provenance.** It only rejects PRs that touch protected paths (SPEC §13.1-TRUST; PLAN M6 L409; MF-18).
-11. **`merge-patch` couples baseline publication to affected-test success.** A test failure exits 1 before the artifact upload, contradicting SPEC §10 and the workflow's own header comment (MF-04).
+1. **M0 gate is open.** No analysis-vs-bootstrap report, recall baseline,
+   packaging decision or savings target; M1-M6 shipped anyway (PLAN M0 L68-L72,
+   DoD L92; MF-05).
+2. **Shadow validation is not measured.** The replay harness, the shadow
+   report CLI and `shadow-validation.yml` exist, but no corpus has been
+   executed, no recall bound is published, and the M5 DoD (0 unexplained FN,
+   99% Clopper-Pearson bound) is unproven (SPEC §11-SHADOW/CORPUS/GATE, AC10;
+   PLAN M5 L346-L351).
+3. **Shared IT resources are not identified and IT collisions are not
+   validated.** `ResourceResolver` has no production implementation, the plan
+   consumer injects no resource locks, and the M4 DoD (L329) has no validation
+   suite (PLAN M4 L298, L304, L329; AC08).
+4. **Database migrations are unmapped.** `.sql` is unclassified, so the gate
+   falls back to touched modules or the full reactor (SPEC §8; MF-03; no PLAN
+   task).
+5. **The gate diffs from the PR base, not the index `built-from`.** Provenance
+   is validated for ancestry only (SPEC §13.1-DIFF; PLAN M6 L410; MF-16). The
+   fix is in a separate worktree, not in this tree.
+6. **`gate-integrity` does not validate index provenance.** It only rejects
+   PRs that touch protected paths (SPEC §13.1-TRUST; PLAN M6 L409; MF-18).
+7. **The plan path is not live-verified.** `TEST_GRAPH_PLAN` is default-off and
+   has never run on a real PR; metrics are published only in that path, with
+   group-level Maven-process durations rather than per-test durations; M2 fast/
+   deep selection and asynchronous analysis orchestration are still missing
+   (PLAN M2 L179-L182; MF-02 residual, MF-15).
+8. **Merge-patch and full-suite fallback pickup with a format-v1 baseline are
+   unverified** (the selective UT/IT paths are verified; MF-11).
 
 ## Delivered infrastructure
 
@@ -62,27 +79,52 @@ mapping in `TRACEABILITY.md` §5-§6, findings in `OPEN-FINDINGS.md`.
   random heredoc delimiter, exact-FQCN report assertion with simple-name floor,
   stale report purge in `merge-patch.yml`, exit-3 handling for a legacy baseline,
   and AC01/AC02 probes for the default-off M6 plan step (`run-local-checks.sh`).
+- **Plan execution (M6):** `ExecuteCommand` consumes the serialized plan,
+  executes every wave through `WaveExecutor`/`MavenTestRunner` even after a
+  failure, requires `--universe`, caps the plan at 64 MB, writes
+  `execution-results.json`/`execution-metrics.json` atomically, and is wired
+  into `test-affected.yml` behind `TEST_GRAPH_PLAN` with artifact uploads.
+- **M4 integration:** `WaveExecutor` has pool-dispatch overloads with
+  independent UT/IT capacities, rejects an under-capacity wave up front,
+  optionally injects `ResourceLockManager`/`ResourceResolver`, aggregates
+  Surefire/Failsafe reports with `ReportAggregator` over the shared
+  `TestReportLocator`, and records the Maven-process duration. `ExecuteCommand`
+  uses the sequential dispatch (no pool config). The scheduler keeps its drain
+  lock deliberately (documented rationale).
+- **M3 scheduling:** `PriorityCalculator` implements SPEC §5.3
+  `Risk/max(duration,min)`; `RiskEnrichmentStage` ranks each wave (flaky last,
+  never excluded); `RetentionPolicy` prunes history; `ExecuteCommand --history`
+  is the production caller (not yet passed by the workflow).
+- **M5 shadow/replay:** `ReplayHarness` (corpus replay, rerun-based flaky
+  classification, Clopper-Pearson bound, `boundMet` vs `publicationEligible`),
+  `ShadowReportCommand`, `.github/workflows/shadow-validation.yml` (10% sample,
+  20 runs/month cap, 360-min timeout, fail-open, artifact only).
+- **Merge-patch decoupling (MF-04):** index Validate/Record/Upload no longer
+  depend on the affected-test outcome; a final step fails the run afterwards.
+  `run-merge-patch-checks.sh` probes it and runs in `tooling-checks.yml`.
 
-## Validation (last results, 2026-12-13)
+## Validation (last results, 2026-12-14)
 
 | Command | Result |
 | --- | --- |
-| `mvn -f tools/test-graph/pom.xml test` | 344 tests, 0 failures, 0 errors, 0 skipped (run on the merged tree in this pass) |
+| `mvn -f tools/test-graph/pom.xml test` | 525 tests, 0 failures, 0 errors, 0 skipped (39 test classes; run on the merged tree in this pass) |
 | `bash tools/test-graph/tests/run-index-checks.sh` | 167 passed, 0 failed (run inside the full harness below) |
 | `bash tools/test-graph/tests/run-spring-annotation-checks.sh` | 8 passed, 0 failed (run inside the full harness below) |
-| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED (204 PASS lines, 0 FAIL, exit 0; run on the merged tree in this pass) |
+| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED (205 PASS lines, 0 FAIL, exit 0; run on the merged tree in this pass) |
+| `bash tools/test-graph/tests/run-merge-patch-checks.sh` | merge-patch probe: all checks passed (exit 0) |
 
-A concurrent run of the three harnesses produced one transient `R2 affected.sh
-run crashed`; sequential runs pass (root cause not investigated).
+A concurrent run of the harnesses produced one transient `R2 affected.sh run
+crashed` in an earlier pass; sequential runs pass (root cause not
+investigated, so run them sequentially).
 
-## GitHub validation (2026-12-13)
+## GitHub validation (2026-12-13 snapshot, unchanged on 2026-12-14)
 
 - **Actions:** had been disabled on the fork; re-enabled around 13:10 UTC on
   2026-12-13. Push and `pull_request` workflows run afterwards.
 - **Push:** feature commits to `vins-fork/task/test-class-graph-phase0`,
-  local tip `1a790baa8c6` at that time (now `e28495bc508`). The remote also
-  carried two throwaway probe commits (`5a98b153c6f`, `dcb5cb773fe`), dropped
-  locally and pending a force push.
+  local tip `1a790baa8c6` at that time (current code tip `a25a9415455`). The
+  remote also carried two throwaway probe commits (`5a98b153c6f`,
+  `dcb5cb773fe`), dropped locally and pending a force push.
 - **Impact Index (baseline), run `49113938816`:** SUCCESS in ~16 min. New
   `root-index.sqlite`: 51,650,560 bytes, built-from `9d7ce0099f3`,
   `meta.format_version=1`, `meta.source_commit=9d7ce0099f3`,
@@ -136,33 +178,34 @@ run crashed`; sequential runs pass (root cause not investigated).
 
 ## Next actions (top 5)
 
-1. Wire the plan into `test-affected.yml`: consume `execution-plan.json` through
-   `MavenRunnerAdapter`/`MavenTestRunner`/`WaveExecutor`, aggregate the verdicts
-   and implement the all-runs-execute failure policy (M6 L408/L411/L412; AC04,
-   §13.1-FAIL; MF-15/MF-17).
-2. Build the replay harness, run the corpus and add a shadow job that publishes
-   `MetricsReport` as an artifact (M5 L346/L349-L351; AC09/AC10; §13-QG4/5/7).
+1. Run the shadow corpus and publish the recall report: execute `ReplayHarness`
+   over `CorpusManifest` entries, then compare against the M0 baseline
+   (M5 L346/L349-L351; AC10; §13-QG4/5/7).
+2. Enable `TEST_GRAPH_PLAN=true` on a throwaway PR and audit the
+   `execution-plan`/`execution-results` artifacts; then pass `--history` to the
+   plan consumer (M6 L408; M3 L252; MF-15/MF-19).
 3. Close the M0 gate: record the remaining timings, the analysis-vs-bootstrap
    measurement, the packaging decision record and the savings target; use the
    replay baseline for recall (M0 L68-L72; MF-05).
-4. Integrate the M4 primitives into the scheduler and validate IT resource
-   collisions; wire M3 history/risk into candidate ranking (M4
-   L298/L301-L302/L304/L329, M3 L252).
-5. Fix the index/gate correctness gaps: map `.sql` migrations, diff from
-   `built-from`, decouple merge-patch publication and cover index provenance in
-   `gate-integrity` (MF-03/MF-16/MF-04/MF-18).
+4. Identify shared IT resources, inject a production `ResourceResolver`/locks
+   and add an IT collision validation suite (M4 L298/L304/L329; AC08).
+5. Fix the index/gate correctness gaps: map `.sql` migrations and land the
+   `built-from` diff plus `gate-integrity` provenance checks (MF-03/MF-16/MF-18).
 
 ## Blockers and open risks
 
 - The M0 gate is open (MF-05): there is no baseline against which "no worse" can
   be claimed, and the PLAN says M1 must not start.
-- The plan is not consumed (MF-15): M1/M2/M4/M5 deliver no CI behavior change,
-  so selective execution remains advisory.
-- No shadow/replay has run (M5): recall and the 99% lower bound are unknown;
-  selective-only must not be enabled.
-- The PR gate diffs from the PR base (MF-16) and merge-patch skips publication
-  on a test failure (MF-04): both affect how fresh and correct the index used
-  for selection is.
+- Recall is unmeasured (M5): no corpus has run, so the 99% lower bound is
+  unknown; selective-only must not be enabled.
+- The plan consumer is in tree but default-off and never exercised on a real PR
+  (MF-15): its metrics/gate behavior is not live-verified.
+- Shared IT resources are not identified and no IT collision suite exists
+  (M4 DoD L329), so AC08 is unproven even though the lock primitives are
+  integrated in `WaveExecutor`.
+- The PR gate diffs from the PR base (MF-16) and `gate-integrity` does not
+  validate index provenance (MF-18): both affect how fresh and correct the
+  index used for selection is. The provenance fix is not in this tree.
 - `pull_request_target` startup resumed on 2026-12-13 after a user
   intervention, but the cause is unknown, so a recurrence cannot be excluded
   (MF-13, fixed externally with cause undetermined).
