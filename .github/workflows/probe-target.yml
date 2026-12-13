@@ -1,0 +1,9 @@
+name: probe-target
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hello
