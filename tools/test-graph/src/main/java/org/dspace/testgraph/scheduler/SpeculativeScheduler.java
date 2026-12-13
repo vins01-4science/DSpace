@@ -62,6 +62,26 @@ import java.util.concurrent.locks.ReentrantLock;
  * {@link #flakyTests()}. Without a stage the scheduler keeps the identity
  * order, so the enrichment is fully injectable and deterministic.</p>
  *
+ * <p><strong>Enrichment isolation.</strong> History queries run outside the
+ * scheduler monitor on a copied snapshot of the candidates that need them, and
+ * the results are published atomically. An enrichment is cached per identity:
+ * re-submitting an unchanged candidate does not query the history store again,
+ * only a changed merged candidate does. Every identity always has an
+ * enrichment entry (a no-history one before the real one is published), so
+ * ordering never mixes two key spaces and the comparator stays transitive. A
+ * failing history source is a degradation, never a dispatch failure: the
+ * identity falls back to no-history enrichment and the failure reason is
+ * recorded in {@link #enrichmentDegradations()}.</p>
+ *
+ * <p><strong>Known ordering limit.</strong> Priority orders <em>group
+ * dispatch</em>: which {@code (module, test type)} runs next. All classes of a
+ * group execute in one Maven invocation, and Surefire/Failsafe govern the
+ * order inside it ({@code runOrder}), so priority does not guarantee
+ * class-level order within a group. {@link WaveExecutor} also sorts the
+ * {@code -Dtest}/{@code -Dit.test} list alphabetically to keep the command
+ * deterministic. The production plan consumer wires the stage through
+ * {@code ExecuteCommand --history}.</p>
+ *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class SpeculativeScheduler {
@@ -74,6 +94,9 @@ public final class SpeculativeScheduler {
     private final Map<TestIdentity, TestExecutionResult> results = new TreeMap<>();
     private final Map<TestIdentity, RiskEnrichmentStage.Enrichment> enrichments =
             new TreeMap<>();
+    /** Candidate each cached enrichment was computed from; the cache key. */
+    private final Map<TestIdentity, ExecutionCandidate> enrichedFrom = new TreeMap<>();
+    private final Map<TestIdentity, String> degradations = new TreeMap<>();
     private final ReentrantLock drainLock = new ReentrantLock();
 
     private Thread drainingThread;
@@ -107,9 +130,15 @@ public final class SpeculativeScheduler {
      * candidates or metadata but can never resurrect or downgrade a completed
      * or failed identity. The wave itself is not retained: its content is
      * already folded into the monotonic snapshot.</p>
+     *
+     * <p>When a {@link RiskEnrichmentStage} is configured, the identities that
+     * need enrichment are copied out and queried after the monitor is
+     * released; a history failure degrades that identity to no-history
+     * enrichment instead of aborting the submission.</p>
      */
     public void submit(ExecutionWave wave) {
         Objects.requireNonNull(wave, "wave must not be null");
+        List<EnrichmentRequest> requests;
         synchronized (this) {
             List<ScheduledCandidate> merged =
                     merger.merge(new ArrayList<>(snapshot.values()), List.of(wave));
@@ -117,20 +146,9 @@ public final class SpeculativeScheduler {
             for (ScheduledCandidate candidate : merged) {
                 snapshot.put(candidate.identity(), candidate);
             }
-            if (enrichmentStage != null) {
-                Set<TestIdentity> submitted = new TreeSet<>();
-                for (ExecutionCandidate candidate : wave.candidates()) {
-                    submitted.add(candidate.identity());
-                }
-                for (TestIdentity identity : submitted) {
-                    ScheduledCandidate current = snapshot.get(identity);
-                    if (current != null) {
-                        enrichments.put(
-                                identity, enrichmentStage.enrich(current.candidate()));
-                    }
-                }
-            }
+            requests = enrichmentStage == null ? List.of() : enrichmentRequests(wave);
         }
+        enrich(requests);
     }
 
     /**
@@ -224,6 +242,17 @@ public final class SpeculativeScheduler {
     }
 
     /**
+     * Identities whose history lookup failed, with the failure reason. They
+     * still ran with no-history enrichment; this is diagnostic, not a
+     * selection filter.
+     */
+    public synchronized List<EnrichmentDegradation> enrichmentDegradations() {
+        return degradations.entrySet().stream()
+                .map(entry -> new EnrichmentDegradation(entry.getKey(), entry.getValue()))
+                .toList();
+    }
+
+    /**
      * Flaky identities with their recorded reasons, sorted by identity. They
      * are reported separately but were still dispatched: deprioritized, never
      * dropped.
@@ -252,6 +281,82 @@ public final class SpeculativeScheduler {
 
     public synchronized FallbackReason fallbackReason() {
         return fallbackReason;
+    }
+
+    /**
+     * Collects the enrichment work of one wave. Must be called under the
+     * monitor.
+     *
+     * <p>An identity without any enrichment gets a no-history sentinel
+     * immediately, so a concurrent drain always compares entries from the same
+     * key space. Real enrichment is requested only when the merged candidate
+     * differs from the one the cache was computed from.</p>
+     */
+    private List<EnrichmentRequest> enrichmentRequests(ExecutionWave wave) {
+        Set<TestIdentity> submitted = new TreeSet<>();
+        for (ExecutionCandidate candidate : wave.candidates()) {
+            submitted.add(candidate.identity());
+        }
+        List<EnrichmentRequest> requests = new ArrayList<>();
+        for (TestIdentity identity : submitted) {
+            ScheduledCandidate current = snapshot.get(identity);
+            if (current == null) {
+                continue;
+            }
+            ExecutionCandidate candidate = current.candidate();
+            if (!enrichments.containsKey(identity)) {
+                enrichments.put(identity, enrichmentStage.enrichWithoutHistory(candidate));
+            }
+            if (!candidate.equals(enrichedFrom.get(identity))) {
+                requests.add(new EnrichmentRequest(identity, candidate));
+            }
+        }
+        return requests;
+    }
+
+    /**
+     * Queries history outside the monitor, then publishes all results in one
+     * critical section. A failed query is recorded and replaced by no-history
+     * enrichment; a result computed from a candidate that has since been
+     * merged again is discarded (the next submission retries), never published
+     * stale.
+     */
+    private void enrich(List<EnrichmentRequest> requests) {
+        if (requests.isEmpty()) {
+            return;
+        }
+        List<Enriched> computed = new ArrayList<>(requests.size());
+        for (EnrichmentRequest request : requests) {
+            RiskEnrichmentStage.Enrichment enrichment;
+            String degradation = null;
+            try {
+                enrichment = enrichmentStage.enrich(request.candidate());
+            } catch (RuntimeException failure) {
+                enrichment = enrichmentStage.enrichWithoutHistory(request.candidate());
+                degradation = describe(failure);
+            }
+            computed.add(new Enriched(
+                    request.identity(), request.candidate(), enrichment, degradation));
+        }
+        synchronized (this) {
+            for (Enriched entry : computed) {
+                if (entry.degradation() != null) {
+                    degradations.put(entry.identity(), entry.degradation());
+                }
+                ScheduledCandidate current = snapshot.get(entry.identity());
+                if (current != null && current.candidate().equals(entry.candidate())) {
+                    enrichments.put(entry.identity(), entry.enrichment());
+                    enrichedFrom.put(entry.identity(), entry.candidate());
+                }
+            }
+        }
+    }
+
+    private static String describe(RuntimeException failure) {
+        String message = failure.getMessage();
+        return message == null
+                ? failure.getClass().getName()
+                : failure.getClass().getSimpleName() + ": " + message;
     }
 
     private List<TestExecutionResult> drainLoop() {
@@ -330,26 +435,29 @@ public final class SpeculativeScheduler {
 
     /**
      * Pending order: historical ranking when a stage is configured, identity
-     * order otherwise. Enrichment lookups are complete for every submitted
-     * identity; a missing entry falls back to identity order instead of
-     * failing or reordering nondeterministically.
+     * order otherwise. Every entry is compared as an {@link
+     * RiskEnrichmentStage.Enrichment}, using a no-history sentinel only if one
+     * is missing, so the key space never changes mid-comparison and the order
+     * stays transitive.
      */
     private Comparator<ScheduledCandidate> pendingOrder() {
         if (enrichmentStage == null) {
             return ScheduledCandidate.DETERMINISTIC_ORDER;
         }
         return (left, right) -> {
-            RiskEnrichmentStage.Enrichment leftEnrichment = enrichments.get(left.identity());
-            RiskEnrichmentStage.Enrichment rightEnrichment = enrichments.get(right.identity());
-            if (leftEnrichment == null || rightEnrichment == null) {
-                return ScheduledCandidate.DETERMINISTIC_ORDER.compare(left, right);
-            }
-            int byRanking =
-                    RiskEnrichmentStage.PRIORITY_ORDER.compare(leftEnrichment, rightEnrichment);
+            int byRanking = RiskEnrichmentStage.PRIORITY_ORDER.compare(
+                    effectiveEnrichment(left), effectiveEnrichment(right));
             return byRanking != 0
                     ? byRanking
                     : ScheduledCandidate.DETERMINISTIC_ORDER.compare(left, right);
         };
+    }
+
+    private RiskEnrichmentStage.Enrichment effectiveEnrichment(ScheduledCandidate candidate) {
+        RiskEnrichmentStage.Enrichment enrichment = enrichments.get(candidate.identity());
+        return enrichment != null
+                ? enrichment
+                : enrichmentStage.enrichWithoutHistory(candidate.candidate());
     }
 
     private void record(TestExecutionResult result) {
@@ -375,5 +483,31 @@ public final class SpeculativeScheduler {
                         0L,
                         message))
                 .toList();
+    }
+
+    /** One identity to enrich, with the exact candidate it was captured from. */
+    private record EnrichmentRequest(TestIdentity identity, ExecutionCandidate candidate) {
+    }
+
+    /** An enrichment result ready to publish, with its degradation if any. */
+    private record Enriched(
+            TestIdentity identity,
+            ExecutionCandidate candidate,
+            RiskEnrichmentStage.Enrichment enrichment,
+            String degradation) {
+    }
+
+    /**
+     * Recorded history failure for one identity.
+     *
+     * @param identity affected test
+     * @param reason   failure description; the test ran with no-history enrichment
+     */
+    public record EnrichmentDegradation(TestIdentity identity, String reason) {
+
+        public EnrichmentDegradation {
+            Objects.requireNonNull(identity, "identity must not be null");
+            Objects.requireNonNull(reason, "reason must not be null");
+        }
     }
 }

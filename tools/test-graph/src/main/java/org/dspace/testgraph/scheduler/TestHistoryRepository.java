@@ -31,8 +31,11 @@ import java.util.Optional;
  * caller-owned. A recommended policy is to prune after each history import,
  * keeping a bounded number of recent executions per test
  * ({@link #pruneKeepingMostRecent(int)}) and dropping rows outside the
- * reporting horizon ({@link #pruneOlderThan(java.time.Instant)}). Both methods
- * are idempotent and return the number of deleted rows.</p>
+ * reporting horizon ({@link #pruneOlderThan(java.time.Instant)}).
+ * {@link #prune(int, java.time.Instant)} applies both bounds in one
+ * transaction and is what {@link RetentionPolicy} uses, so a failed age delete
+ * cannot leave the size delete committed. All methods are idempotent and
+ * return the number of deleted rows.</p>
  *
  * <p>A repository owns one JDBC connection and serializes access to it; it is
  * safe to share between threads. Aggregates are read with a single SQL
@@ -325,6 +328,77 @@ public final class TestHistoryRepository implements TestHistorySource, AutoClose
         if (keepPerTest < 1) {
             throw new IllegalArgumentException("keepPerTest must be >= 1");
         }
+        try {
+            return deleteKeepingMostRecent(keepPerTest);
+        } catch (SQLException e) {
+            throw failure("prune history to " + keepPerTest + " executions per test", e);
+        }
+    }
+
+    /**
+     * Deletes executions strictly older than {@code cutoff}.
+     *
+     * <p>A cutoff outside the epoch-millis range saturates: rows are stored as
+     * milliseconds, so an earlier cutoff deletes nothing and a later one
+     * deletes everything.</p>
+     *
+     * @param cutoff exclusive age boundary
+     * @return number of deleted rows
+     */
+    public synchronized int pruneOlderThan(Instant cutoff) {
+        Objects.requireNonNull(cutoff, "cutoff must not be null");
+        try {
+            return deleteOlderThan(epochMilli(cutoff));
+        } catch (SQLException e) {
+            throw failure("prune history older than " + cutoff, e);
+        }
+    }
+
+    /**
+     * Applies both retention bounds in a single transaction: either both
+     * deletes commit or neither does. This is the operation behind
+     * {@link RetentionPolicy#applyTo(TestHistoryRepository, Instant)}.
+     *
+     * @param keepPerTest maximum retained executions per test identity
+     * @param cutoff      exclusive age boundary
+     * @return number of deleted rows
+     */
+    public synchronized int prune(int keepPerTest, Instant cutoff) {
+        if (keepPerTest < 1) {
+            throw new IllegalArgumentException("keepPerTest must be >= 1");
+        }
+        Objects.requireNonNull(cutoff, "cutoff must not be null");
+        long cutoffMillis = epochMilli(cutoff);
+        boolean previousAutoCommit;
+        try {
+            previousAutoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+        } catch (SQLException e) {
+            throw failure("start the retention transaction", e);
+        }
+        try {
+            int deleted = deleteKeepingMostRecent(keepPerTest);
+            deleted += deleteOlderThan(cutoffMillis);
+            connection.commit();
+            return deleted;
+        } catch (SQLException e) {
+            try {
+                connection.rollback();
+            } catch (SQLException rollbackFailure) {
+                e.addSuppressed(rollbackFailure);
+            }
+            throw failure("prune history in one transaction", e);
+        } finally {
+            try {
+                connection.setAutoCommit(previousAutoCommit);
+            } catch (SQLException ignored) {
+                // The prune already succeeded or failed; autocommit restoration
+                // cannot change its outcome and the connection is unusable anyway.
+            }
+        }
+    }
+
+    private int deleteKeepingMostRecent(int keepPerTest) throws SQLException {
         String sql = "DELETE FROM test_execution WHERE execution_id IN ("
                 + "SELECT execution_id FROM ("
                 + "SELECT execution_id, ROW_NUMBER() OVER ("
@@ -334,25 +408,23 @@ public final class TestHistoryRepository implements TestHistorySource, AutoClose
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setInt(1, keepPerTest);
             return statement.executeUpdate();
-        } catch (SQLException e) {
-            throw failure("prune history to " + keepPerTest + " executions per test", e);
         }
     }
 
-    /**
-     * Deletes executions strictly older than {@code cutoff}.
-     *
-     * @param cutoff exclusive age boundary
-     * @return number of deleted rows
-     */
-    public synchronized int pruneOlderThan(Instant cutoff) {
-        Objects.requireNonNull(cutoff, "cutoff must not be null");
+    private int deleteOlderThan(long cutoffMillis) throws SQLException {
         String sql = "DELETE FROM test_execution WHERE executed_at < ?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setLong(1, cutoff.toEpochMilli());
+            statement.setLong(1, cutoffMillis);
             return statement.executeUpdate();
-        } catch (SQLException e) {
-            throw failure("prune history older than " + cutoff, e);
+        }
+    }
+
+    /** Epoch millis, saturated when the instant is outside the long range. */
+    static long epochMilli(Instant instant) {
+        try {
+            return instant.toEpochMilli();
+        } catch (ArithmeticException overflow) {
+            return instant.isBefore(Instant.EPOCH) ? Long.MIN_VALUE : Long.MAX_VALUE;
         }
     }
 

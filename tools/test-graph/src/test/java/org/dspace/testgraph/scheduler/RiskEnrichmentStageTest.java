@@ -35,14 +35,41 @@ class RiskEnrichmentStageTest {
         RiskEnrichmentStage.Enrichment enrichment = stage.enrich(candidate("A"));
 
         assertFalse(enrichment.hasHistory());
-        assertEquals(0L, enrichment.durationMs());
-        // DIRECT impact 1.0; H and F default to 0.5: 0.35 + 0.20*0.5 + 0.10*0.5.
-        assertEquals(0.5, enrichment.riskScore(), 1e-12);
-        assertEquals(0.0005, enrichment.priority(), 1e-12);
+        assertEquals(10L, enrichment.durationMs(),
+                "no history: the candidate estimate is the duration fallback");
+        // DIRECT impact 1.0; H, F and S default to 0.5:
+        // 0.35 + 0.20*0.5 + 0.10*0.5 + 0.10*0.5.
+        assertEquals(0.55, enrichment.riskScore(), 1e-12);
+        assertEquals(0.55 / 1000.0, enrichment.priority(), 1e-12);
         assertFalse(enrichment.flaky());
         assertTrue(enrichment.flakyReasons().stream()
                 .anyMatch(reason -> reason.contains("insufficient history")));
         assertEquals(enrichment, stage.enrich(candidate("A")), "must be deterministic");
+    }
+
+    @Test
+    void unknownCriticalityUsesTheSameNeutralDefaultAsUnknownHistory() {
+        assertEquals(0.5, RiskEnrichmentStage.DEFAULT_CRITICALITY, 1e-12);
+        assertEquals(RiskScorer.DEFAULT_HISTORICAL_RISK, RiskEnrichmentStage.DEFAULT_CRITICALITY,
+                1e-12,
+                "every unknown signal must use the same neutral midpoint, never zero");
+    }
+
+    @Test
+    void estimatedDurationIsTheDurationFallbackWithoutHistory() {
+        RiskEnrichmentStage stage = new RiskEnrichmentStage(TestHistorySource.empty());
+        ExecutionCandidate slow = new ExecutionCandidate(
+                MODULE, "Slow", TestType.UNIT, ImpactReason.DIRECT_CHANGE, null, null,
+                Confidence.MEDIUM, 5000L);
+        ExecutionCandidate unknown = new ExecutionCandidate(
+                MODULE, "Unknown", TestType.UNIT, ImpactReason.DIRECT_CHANGE, null, null,
+                Confidence.MEDIUM, null);
+
+        assertEquals(5000L, stage.enrich(slow).durationMs());
+        assertEquals(0.55 / 5000.0, stage.enrich(slow).priority(), 1e-12);
+        assertEquals(0L, stage.enrich(unknown).durationMs(),
+                "no estimate and no history: the calculator floor applies");
+        assertEquals(0.55 / 1000.0, stage.enrich(unknown).priority(), 1e-12);
     }
 
     @Test
@@ -55,22 +82,31 @@ class RiskEnrichmentStageTest {
 
         assertTrue(enrichment.hasHistory());
         assertEquals(2000L, enrichment.durationMs());
-        // H = 1.0 (latest failed), F = 0.25: 0.35 + 0.20 + 0.10*0.25.
-        assertEquals(0.575, enrichment.riskScore(), 1e-12);
-        assertEquals(0.575 / 2000.0, enrichment.priority(), 1e-12);
+        // H = 1.0 (latest failed), F = 0.25, S = 0.5:
+        // 0.35 + 0.20 + 0.10*0.5 + 0.10*0.25.
+        assertEquals(0.625, enrichment.riskScore(), 1e-12);
+        assertEquals(0.625 / 2000.0, enrichment.priority(), 1e-12);
     }
 
     @Test
     void impactCategoryMapsToDirectAndIndirectSignals() {
         RiskEnrichmentStage stage = new RiskEnrichmentStage(TestHistorySource.empty());
 
-        assertEquals(0.5, stage.enrich(candidate("D", ImpactReason.DIRECT_CHANGE)).riskScore(), 1e-12);
-        // TRANSITIVE: indirect 1.0 -> 0.25 + defaults.
-        assertEquals(0.4, stage.enrich(candidate("T", ImpactReason.TRANSITIVE_DEPENDENCY))
-                .riskScore(), 1e-12);
-        // RESOURCE: indirect 0.5 -> 0.125 + defaults.
-        assertEquals(0.275, stage.enrich(candidate("R", ImpactReason.RESOURCE_OR_CONFIG_CHANGE))
-                .riskScore(), 1e-12);
+        double direct = stage.enrich(candidate("D", ImpactReason.DIRECT_CHANGE)).riskScore();
+        double transitive = stage.enrich(candidate("T", ImpactReason.TRANSITIVE_DEPENDENCY))
+                .riskScore();
+        double resource = stage.enrich(candidate("R", ImpactReason.RESOURCE_OR_CONFIG_CHANGE))
+                .riskScore();
+
+        // DIRECT: D = 1.0, I = 0.0 -> 0.35 + defaults.
+        assertEquals(0.55, direct, 1e-12);
+        // TRANSITIVE: I = 0.5 -> 0.125 + defaults.
+        assertEquals(0.325, transitive, 1e-12);
+        // RESOURCE: I = 1.0 -> 0.25 + defaults.
+        assertEquals(0.45, resource, 1e-12);
+        assertTrue(resource > transitive,
+                "RESOURCE is more severe than TRANSITIVE in ImpactReason.severity, "
+                        + "so it cannot carry a smaller indirect signal");
     }
 
     @Test

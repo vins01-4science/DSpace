@@ -13,6 +13,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -75,7 +77,8 @@ import java.util.function.Function;
  *
  * <pre>
  * ExecuteCommand --plan &lt;file&gt; --universe &lt;n&gt; [--results &lt;file&gt;] \
- *                [--metrics &lt;file&gt;] [--repo-root &lt;dir&gt;] [--ground-truth &lt;tp,fp,fn&gt;]
+ *                [--metrics &lt;file&gt;] [--repo-root &lt;dir&gt;] [--ground-truth &lt;tp,fp,fn&gt;] \
+ *                [--history &lt;file&gt;] [--retention &lt;keep,days&gt;]
  * </pre>
  *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
@@ -122,6 +125,8 @@ public final class ExecuteCommand {
             "                           resolution; Maven inherits the JVM working",
             "                           directory, so run from this root (default: .)",
             "  --ground-truth <tp,fp,fn> optional confusion counts for precision/recall",
+            "  --history <file>         execution history; orders groups by risk/priority",
+            "  --retention <keep,days>  prune --history after the run (both bounds)",
             "  -h, --help               print this help",
             "A repeated option keeps its last value.",
             "Exit codes: 0 every identity DONE (an empty plan exits 0),",
@@ -210,6 +215,8 @@ public final class ExecuteCommand {
             String repoRoot = ".";
             Integer universe = null;
             String groundTruth = null;
+            String historyFile = null;
+            String retention = null;
 
             for (int i = 0; i < args.length; i++) {
                 String arg = args[i];
@@ -224,6 +231,8 @@ public final class ExecuteCommand {
                     case "--repo-root" -> repoRoot = value(args, ++i, arg);
                     case "--universe" -> universe = nonNegativeInt(value(args, ++i, arg), arg);
                     case "--ground-truth" -> groundTruth = value(args, ++i, arg);
+                    case "--history" -> historyFile = value(args, ++i, arg);
+                    case "--retention" -> retention = value(args, ++i, arg);
                     default -> throw new IllegalArgumentException(
                             arg.startsWith("--")
                                     ? "unknown option: " + arg
@@ -238,6 +247,11 @@ public final class ExecuteCommand {
                         "--universe is required: the full test universe is never "
                                 + "inferred from the plan selection");
             }
+            if (retention != null && historyFile == null) {
+                throw new IllegalArgumentException("--retention requires --history");
+            }
+            RetentionPolicy retentionPolicy =
+                    retention == null ? null : parseRetention(retention);
 
             ExecutionPlan plan = new PlanSerializer()
                     .deserialize(readPlan(Path.of(planFile)));
@@ -249,7 +263,17 @@ public final class ExecuteCommand {
                         "--repo-root is not a directory: " + repoRoot);
             }
 
-            ExecutionOutcome outcome = execute(plan, root);
+            ExecutionOutcome outcome;
+            if (historyFile == null) {
+                outcome = execute(plan, root);
+            } else {
+                try (TestHistoryRepository history = openHistory(Path.of(historyFile))) {
+                    outcome = execute(plan, root, history);
+                    if (retentionPolicy != null) {
+                        retentionPolicy.applyTo(history, Instant.now());
+                    }
+                }
+            }
             MetricsReport metrics = new MetricsCollector().collect(
                     plan,
                     outcome.completionOrder(),
@@ -299,12 +323,32 @@ public final class ExecuteCommand {
      * identity order, so that is the finest completion order observable here.</p>
      */
     private ExecutionOutcome execute(ExecutionPlan plan, Path repoRoot) {
+        return execute(plan, repoRoot, null);
+    }
+
+    /**
+     * Executes the plan, optionally ranking each wave by history. With a
+     * {@link TestHistorySource} the wave goes through {@link SpeculativeScheduler}
+     * and {@link RiskEnrichmentStage}, so groups run in SPEC §5.3 priority
+     * order; without one the plain {@link WaveExecutor} order is kept. Either
+     * way every selected identity gets a verdict and failures never
+     * short-circuit the remaining waves.
+     */
+    private ExecutionOutcome execute(
+            ExecutionPlan plan, Path repoRoot, TestHistorySource history) {
         WaveExecutor executor = new WaveExecutor(runnerFactory.apply(repoRoot));
+        SpeculativeScheduler scheduler = history == null
+                ? null
+                : new SpeculativeScheduler(
+                        new CandidateMerger(), executor, new RiskEnrichmentStage(history));
         Map<TestIdentity, TestExecutionResult> byIdentity = new LinkedHashMap<>();
         Map<TestIdentity, TestExecutionResult> completion = new LinkedHashMap<>();
         boolean interrupted = false;
         for (ExecutionWave wave : plan.waves()) {
-            for (TestExecutionResult result : executor.execute(wave)) {
+            List<TestExecutionResult> waveResults = scheduler == null
+                    ? executor.execute(wave)
+                    : scheduler.submitAndDrain(wave);
+            for (TestExecutionResult result : waveResults) {
                 completion.merge(result.identity(), result, ExecuteCommand::higherPrecedence);
                 byIdentity.merge(result.identity(), result, ExecuteCommand::higherPrecedence);
             }
@@ -474,6 +518,43 @@ public final class ExecuteCommand {
                     Integer.parseInt(parts[2].trim()));
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("invalid --ground-truth: " + value);
+        }
+    }
+
+    /** Opens the history store, turning an unreadable file into invalid input. */
+    private static TestHistoryRepository openHistory(Path file) {
+        try {
+            return new TestHistoryRepository(file);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException(
+                    "cannot open history store " + file + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** Parses {@code <keepPerTest>,<maxAgeDays>} into a retention policy. */
+    private static RetentionPolicy parseRetention(String value) {
+        String[] parts = value.split(",", -1);
+        if (parts.length != 2) {
+            throw new IllegalArgumentException(
+                    "--retention expects <keep>,<days>: " + value);
+        }
+        int keep = nonNegativeInt(parts[0], "--retention keep");
+        if (keep < 1) {
+            throw new IllegalArgumentException("--retention keep must be >= 1: " + value);
+        }
+        final long days;
+        try {
+            days = Long.parseLong(parts[1].trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("--retention days must be an integer: " + value);
+        }
+        if (days < 1) {
+            throw new IllegalArgumentException("--retention days must be >= 1: " + value);
+        }
+        try {
+            return new RetentionPolicy(keep, Duration.ofDays(days));
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("--retention days is too large: " + value);
         }
     }
 

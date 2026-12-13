@@ -44,6 +44,10 @@
  * SPEC §5.3 priority, flaky tests are deprioritized and reported with their
  * reasons but never excluded, and
  * {@link org.dspace.testgraph.scheduler.RetentionPolicy} makes the caller-owned
- * history retention explicit.</p>
+ * history retention explicit. {@link org.dspace.testgraph.scheduler.ExecuteCommand}
+ * is the production wire-up: {@code --history} orders plan groups by priority
+ * and {@code --retention} prunes the store after the run. Priority orders group
+ * dispatch only; class order inside one Maven invocation stays with
+ * Surefire/Failsafe {@code runOrder}.</p>
  */
 package org.dspace.testgraph.scheduler;

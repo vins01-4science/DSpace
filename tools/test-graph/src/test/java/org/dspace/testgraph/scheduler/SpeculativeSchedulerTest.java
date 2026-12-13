@@ -7,7 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -474,13 +478,169 @@ class SpeculativeSchedulerTest {
                 ImpactReason.TRANSITIVE_DEPENDENCY, 10L);
 
         scheduler.submitAndDrain(wave(1, transitive));
-        assertEquals(0.4,
+        assertEquals(0.325,
                 scheduler.enrichment(transitive.identity()).orElseThrow().riskScore(), 1e-12);
 
         scheduler.submit(wave(2, candidate("org.dspace.a.ATest", TestType.UNIT)));
 
-        assertEquals(0.5,
+        assertEquals(0.55,
                 scheduler.enrichment(transitive.identity()).orElseThrow().riskScore(), 1e-12,
                 "the direct impact of the later wave must replace the transitive signal");
+    }
+
+    @Test
+    void historySourceFailureDegradesToNoHistoryAndStillDispatches() {
+        TestHistorySource failing = new TestHistorySource() {
+            @Override
+            public Optional<TestHistory> history(TestIdentity identity) {
+                throw new IllegalStateException("history store unavailable");
+            }
+
+            @Override
+            public List<TestExecution> executions(TestIdentity identity) {
+                throw new IllegalStateException("history store unavailable");
+            }
+        };
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(
+                new CandidateMerger(),
+                new WaveExecutor(runner),
+                new RiskEnrichmentStage(failing));
+
+        List<TestExecutionResult> produced = scheduler.submitAndDrain(wave(1,
+                candidate("org.dspace.a.ATest", TestType.UNIT),
+                candidate("org.dspace.b.BTest", TestType.INTEGRATION)));
+
+        assertEquals(2, produced.size(),
+                "a history failure must never drop an already selected test");
+        assertEquals(
+                List.of("org.dspace.a.ATest", "org.dspace.b.BTest"),
+                runner.executedTestClasses());
+        assertEquals(2, scheduler.enrichments().size());
+        assertTrue(scheduler.enrichments().stream()
+                .noneMatch(RiskEnrichmentStage.Enrichment::hasHistory));
+        assertEquals(2, scheduler.enrichmentDegradations().size(),
+                "the degradation is recorded per identity, not swallowed");
+        assertTrue(scheduler.enrichmentDegradations().stream()
+                .allMatch(degradation -> degradation.reason().contains("history store unavailable")));
+    }
+
+    @Test
+    void mixedHistoricalAndDegradedEnrichmentsShareOneTotalOrder() {
+        // Identity order is m-a < m-b < m-c. Historical priority says
+        // m-c > m-b(degraded) > m-a, so the old "fall back to identity order
+        // when either side has no enrichment" comparator forms the cycle
+        // m-a < m-b < m-c < m-a.
+        FakeTestHistorySource histories = new FakeTestHistorySource()
+                .withHistory("m-a", "ATest", 4, 0, 5000.0, ExecutionState.DONE)
+                .withHistory("m-c", "CTest", 4, 4, 1000.0, ExecutionState.FAILED);
+        TestIdentity broken = new TestIdentity("m-b", "BTest");
+        TestHistorySource mixed = new TestHistorySource() {
+            @Override
+            public Optional<TestHistory> history(TestIdentity identity) {
+                if (identity.equals(broken)) {
+                    throw new IllegalStateException("partial history");
+                }
+                return histories.history(identity);
+            }
+
+            @Override
+            public List<TestExecution> executions(TestIdentity identity) {
+                if (identity.equals(broken)) {
+                    throw new IllegalStateException("partial history");
+                }
+                return histories.executions(identity);
+            }
+        };
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(
+                new CandidateMerger(),
+                new WaveExecutor(runner),
+                new RiskEnrichmentStage(mixed));
+
+        scheduler.submitAndDrain(wave(1,
+                candidate("m-a", "ATest", TestType.UNIT),
+                candidate("m-b", "BTest", TestType.UNIT),
+                candidate("m-c", "CTest", TestType.UNIT)));
+
+        assertEquals(
+                List.of("m-c", "m-b", "m-a"),
+                runner.tasks.stream()
+                        .map(task -> task.identities().get(0).module())
+                        .toList(),
+                "every entry must be compared in the same priority key space");
+    }
+
+    @Test
+    void resubmittingAnUnchangedCandidateReusesTheCachedEnrichment() {
+        AtomicInteger historyCalls = new AtomicInteger();
+        AtomicInteger executionCalls = new AtomicInteger();
+        TestHistorySource counting = new TestHistorySource() {
+            @Override
+            public Optional<TestHistory> history(TestIdentity identity) {
+                historyCalls.incrementAndGet();
+                return Optional.empty();
+            }
+
+            @Override
+            public List<TestExecution> executions(TestIdentity identity) {
+                executionCalls.incrementAndGet();
+                return List.of();
+            }
+        };
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(
+                new CandidateMerger(),
+                new WaveExecutor(new FakeTestRunner()),
+                new RiskEnrichmentStage(counting));
+        ExecutionCandidate repeated = candidate("org.dspace.a.ATest", TestType.UNIT);
+
+        scheduler.submit(wave(1, repeated));
+        scheduler.submit(wave(2, repeated));
+
+        assertEquals(1, historyCalls.get(), "history is queried once per identity");
+        assertEquals(1, executionCalls.get(), "executions are queried once per identity");
+    }
+
+    @Test
+    void enrichmentQueriesDoNotHoldTheSchedulerMonitor() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        TestHistorySource blocking = new TestHistorySource() {
+            @Override
+            public Optional<TestHistory> history(TestIdentity identity) {
+                entered.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return Optional.empty();
+            }
+
+            @Override
+            public List<TestExecution> executions(TestIdentity identity) {
+                return List.of();
+            }
+        };
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(
+                new CandidateMerger(),
+                new WaveExecutor(new FakeTestRunner()),
+                new RiskEnrichmentStage(blocking));
+        Thread submitter = new Thread(
+                () -> scheduler.submit(wave(1, candidate("org.dspace.a.ATest", TestType.UNIT))),
+                "m3-submitter");
+        submitter.start();
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "the history query must start");
+            try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                CompletableFuture<List<ScheduledCandidate>> snapshot =
+                        CompletableFuture.supplyAsync(scheduler::snapshot, executor);
+                assertEquals(1, snapshot.get(2, TimeUnit.SECONDS).size(),
+                        "snapshot() must not block behind a history query");
+            }
+        } finally {
+            release.countDown();
+        }
+        submitter.join(5000);
     }
 }

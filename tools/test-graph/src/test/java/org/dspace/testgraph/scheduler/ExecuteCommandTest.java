@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -549,5 +550,128 @@ class ExecuteCommandTest {
         assertEquals(7L, report.firstFeedbackDuration(),
                 "first feedback is the first completed result, not the first plan row");
         assertEquals(107L, report.executionDuration());
+    }
+
+    /** One wave with two groups; history favours the identity that is second in plan order. */
+    private static final String PRIORITY_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.SlowCleanTest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.FastFailingTest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    private void seedHistory(
+            Path database,
+            String module,
+            String testClass,
+            ExecutionState lastStatus,
+            long durationMs) throws Exception {
+        try (TestHistoryRepository history = new TestHistoryRepository(database)) {
+            history.save(new TestExecution(
+                    "exec-" + module + "-" + testClass,
+                    "commit",
+                    module,
+                    testClass,
+                    TestType.UNIT,
+                    lastStatus,
+                    durationMs,
+                    Instant.parse("2026-02-01T08:00:00Z")));
+        }
+    }
+
+    @Test
+    void historyOptionOrdersGroupsByPriority() throws Exception {
+        Path plan = write("priority-plan.json", PRIORITY_PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        Path historyFile = tmp.resolve("history.db");
+        seedHistory(historyFile, "dspace-api", "org.dspace.a.SlowCleanTest",
+                ExecutionState.DONE, 5000L);
+        seedHistory(historyFile, "dspace-server-webapp", "org.dspace.b.FastFailingTest",
+                ExecutionState.FAILED, 1000L);
+        FakeTestRunner runner = new FakeTestRunner();
+
+        Cli cli = run(runner,
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "2",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertEquals(
+                List.of("dspace-server-webapp", "dspace-api"),
+                runner.tasks.stream().map(task -> task.command().get(3)).toList(),
+                "the faster, riskier group must be dispatched first");
+    }
+
+    @Test
+    void retentionOptionPrunesTheHistoryStoreAfterTheRun() throws Exception {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        Path historyFile = tmp.resolve("history.db");
+        try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
+            history.save(new TestExecution(
+                    "ancient",
+                    "commit",
+                    "dspace-api",
+                    "org.dspace.a.OldTest",
+                    TestType.UNIT,
+                    ExecutionState.DONE,
+                    10L,
+                    Instant.EPOCH.plusSeconds(1)));
+        }
+
+        Cli cli = run(new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "4",
+                "--history", historyFile.toString(),
+                "--retention", "10,1");
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
+            assertEquals(List.of(),
+                    history.executions("dspace-api", "org.dspace.a.OldTest"),
+                    "the configured retention must run on the store lifecycle");
+        }
+    }
+
+    @Test
+    void retentionWithoutHistoryIsInvalidInput() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+
+        Cli cli = run(new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", tmp.resolve("r.json").toString(),
+                "--metrics", tmp.resolve("m.json").toString(),
+                "--universe", "4",
+                "--retention", "10,1");
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, cli.rc());
+        assertTrue(cli.err().contains("--retention requires --history"), cli.err());
+    }
+
+    @Test
+    void invalidRetentionIsInvalidInput() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path historyFile = tmp.resolve("history.db");
+
+        for (String invalid : List.of("10", "0,1", "10,0", "10,x")) {
+            Cli cli = run(new FakeTestRunner(),
+                    "--plan", plan.toString(),
+                    "--results", tmp.resolve("r.json").toString(),
+                    "--metrics", tmp.resolve("m.json").toString(),
+                    "--universe", "4",
+                    "--history", historyFile.toString(),
+                    "--retention", invalid);
+            assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, cli.rc(), invalid);
+        }
     }
 }

@@ -32,7 +32,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * with the interrupt pending.</p>
  *
  * <p>Results are returned sorted by {@link TestIdentity}, so the output is
- * deterministic for any permutation of the same wave.</p>
+ * deterministic for any permutation of the same wave. For the same reason the
+ * {@code -Dtest}/{@code -Dit.test} list inside one Maven command is sorted
+ * alphabetically: the caller's selection order (for example a priority order
+ * from {@link SpeculativeScheduler}) decides <em>which group</em> runs first,
+ * not the class order inside a group. Surefire/Failsafe govern that order
+ * through their {@code runOrder} setting; a {@code -Dtest} list is not an
+ * execution-order contract (SPEC §4.4).</p>
  *
  * <p><strong>Parallel dispatch (M4):</strong> a constructor overload accepting a
  * {@link WorkerPool.Config} dispatches the groups through a {@link WorkerPool}
