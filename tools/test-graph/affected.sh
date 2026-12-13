@@ -57,6 +57,14 @@ rm -f "$OUT_DIR/force_full"
 # a hard failure (failing here turned every stale PR red — round-2 finding).
 # Resolve the base first: comparing the merge-base with the raw ref made a
 # symbolic base (HEAD~1) look like a moved tip.
+#
+# --base may also be the index's built-from commit instead of the PR base (M6
+# provenance, SPEC 13.1): test-affected.yml passes it only after verifying it is
+# 40-hex and an ancestor of both HEAD and the PR base. Three-dot then
+# degenerates to built-from..HEAD (the merge-base IS built-from), the
+# "everything since the index was built" range the selection needs; the warning
+# above cannot fire for it. --no-renames/ADMRT semantics are identical for either
+# base.
 BASE_SHA="$(git rev-parse --verify --quiet "$BASE^{commit}")" || {
   echo "!! --base $BASE does not resolve to a commit" >&2
   exit 1

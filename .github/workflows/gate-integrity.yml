@@ -32,6 +32,16 @@ jobs:
           set -euo pipefail
           # Paths whose change would let a PR alter how its own verdict is computed.
           # pom.xml (any module) carries the surefire/failsafe/JaCoCo test wiring too (G11).
+          #
+          # Provenance role (MF-18, SPEC 13.1): the baseline artifact's provenance
+          # (40-hex built-from, ancestry of HEAD and of the PR base) is validated
+          # inline in test-affected.yml, per run, because only that job knows which
+          # index artifact the PR's gate resolved; an unverifiable artifact makes it
+          # fail closed to the full suite, not the PR. What THIS gate certifies is
+          # that the PR cannot change the code performing that validation: .github/
+          # and tools/ are protected below. A second static copy of the check here
+          # would duplicate it, drift from it, and could not see the artifact anyway
+          # (no actions:read, no checkout of the index run).
           PROTECTED='^(\.github/|tools/|dspace-test-trace/)|(^|/)pom\.xml$'
           PR="repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}"
           # G2: GitHub caps the files API at 3000 entries. If the PR reports more
