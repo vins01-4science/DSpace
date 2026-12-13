@@ -208,6 +208,21 @@ class PlanCommandTest {
     }
 
     @Test
+    void outputWriteFailureReturnsOne() {
+        Path unwritable = tmp.resolve("absent-dir").resolve("plan.json");
+
+        Cli cli = run(
+                "--commit", "abc123",
+                "--index-version", INDEX_VERSION,
+                "--selection", "dspace-api:org.dspace.A:-",
+                "--out", unwritable.toString());
+
+        assertEquals(1, cli.rc(), cli.err());
+        assertTrue(cli.err().contains("PlanCommand"), cli.err());
+        assertEquals("", cli.out());
+    }
+
+    @Test
     void rejectsUnknownOption() {
         Cli cli = run("--commit", "abc123", "--nope");
 

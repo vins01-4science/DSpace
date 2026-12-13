@@ -163,7 +163,15 @@ public final class PlanCommand {
             if (outFile == null) {
                 out.println(json);
             } else {
-                Files.writeString(Path.of(outFile), json + System.lineSeparator());
+                // A write failure is an output failure (exit 1), not invalid
+                // input (exit 2): the plan was built and validated, only
+                // persisting it failed (see the exit-code contract above).
+                try {
+                    Files.writeString(Path.of(outFile), json + System.lineSeparator());
+                } catch (IOException e) {
+                    err.println("PlanCommand: cannot write " + outFile + ": " + e.getMessage());
+                    return 1;
+                }
             }
             return 0;
         } catch (IllegalArgumentException e) {
@@ -171,6 +179,7 @@ public final class PlanCommand {
             err.println(USAGE);
             return 2;
         } catch (IOException e) {
+            // Only selection @file reads reach here: unreadable input = usage.
             err.println("PlanCommand: " + e.getMessage());
             return 2;
         }
