@@ -32,6 +32,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 TG="$ROOT/tools/test-graph"
 AFFECTED_YML="$ROOT/.github/workflows/test-affected.yml"
+SHADOW_YML="$ROOT/.github/workflows/shadow-validation.yml"
 
 FAIL=0
 # Counts suites that were skipped because a fixture tool was unavailable. A
@@ -1527,6 +1528,441 @@ SQL
   else fail "G6 stale test-key pruning"; fi
 }
 
+# ---------------------------------------------------------------------------
+# SHADOW - M5 shadow validation: the report CLI decides on real fixtures, the
+# reference converter runs on XML fixtures and the shadow workflow's decision
+# and selective-download bodies are executed, not grepped.
+#   * ShadowReportCommand: zero false negatives -> exit 0, one unexplained
+#     false negative -> exit 1, a missed dependency -> exit 1, invalid input
+#     -> exit 2; conflicting output paths are rejected; published reports
+#     aggregate.
+#   * shadow-reference.py: root-level surefire XML maps to module ".", a class
+#     whose tests all passed is still emitted DONE, truncated XML is recorded,
+#     and reactor completeness follows the recorded module outcomes.
+#   * shadow-validation.yml: pull_request trigger; `shadow` label, force flag
+#     or the documented 10% live sample gates the run; the monthly cap and the
+#     concurrency group are enforced; the full reference suite has an explicit
+#     360-minute timeout and runs fail-at-end; the reactor status gates the
+#     report; failures are rerun; the bound artifacts are uploaded.
+#   * mutation probes: dropping the flaky exclusion (caught or missed) must
+#     change the fixture outcome, so the probe depends on the fix, not only on
+#     the unit test.
+# The Java probe compiles the scheduler sources with javac and the Jackson jars
+# from the local .m2; it is skipped on a bare CI runner.
+# ---------------------------------------------------------------------------
+shadow_runtime_ok() {
+  command -v javac >/dev/null 2>&1 || return 1
+  command -v java >/dev/null 2>&1 || return 1
+  local j
+  for j in com/fasterxml/jackson/core/jackson-databind \
+           com/fasterxml/jackson/core/jackson-core \
+           com/fasterxml/jackson/core/jackson-annotations; do
+    [ -n "$(find_jar "$j")" ] || return 1
+  done
+  return 0
+}
+
+shadow_decision_body() {
+  awk '
+    /# >>> SHADOW: decision body/ { f=1; next }
+    /# <<< SHADOW: decision body/ { exit }
+    f { print }
+  ' "$SHADOW_YML" | sed 's/^          //'
+}
+
+shadow_download_body() {
+  awk '
+    /# >>> SHADOW: selective download/ { f=1; next }
+    /# <<< SHADOW: selective download/ { exit }
+    f { print }
+  ' "$SHADOW_YML" | sed 's/^          //'
+}
+
+# Runs the workflow decision body and prints the GITHUB_OUTPUT it produced.
+shadow_decide() { # $1=dir $2=pr number $3=labels $4=force [$5=used] [$6=cap]
+  : > "$1/github-output"
+  GITHUB_OUTPUT="$1/github-output" PR_NUMBER="$2" PR_LABELS="$3" \
+    SAMPLE_RATE=10 FORCE_SHADOW="$4" \
+    SHADOW_RUNS_THIS_MONTH="${5:-0}" SHADOW_MONTHLY_CAP="${6:-20}" \
+    bash "$1/decision.sh"
+  cat "$1/github-output"
+}
+
+shadow() {
+  local ok=1 d body cp classes rc ref
+  if [ ! -f "$SHADOW_YML" ]; then fail "SHADOW workflow missing: $SHADOW_YML"; return; fi
+  body="$(shadow_decision_body)"
+  if [ -z "$body" ]; then fail "SHADOW could not extract the decision body"; return; fi
+  printf '%s\n' "$body" | bash -n \
+    || { echo "  SHADOW decision body is not valid bash"; ok=0; }
+
+  d="$(newtmp)"
+  printf '%s\n' "$body" > "$d/decision.sh"
+  [ "$(shadow_decide "$d" 55 '' false)" = "run=false" ] \
+    || { echo "  SHADOW an unsampled, unlabeled PR ran"; ok=0; }
+  [ "$(shadow_decide "$d" 105 '' false)" = "run=true" ] \
+    || { echo "  SHADOW a sampled PR was skipped"; ok=0; }
+  [ "$(shadow_decide "$d" 55 'bug,shadow' false)" = "run=true" ] \
+    || { echo "  SHADOW a labeled PR was skipped"; ok=0; }
+  [ "$(shadow_decide "$d" 55 '' true)" = "run=true" ] \
+    || { echo "  SHADOW a forced PR was skipped"; ok=0; }
+  [ "$(shadow_decide "$d" 55 'shadow-mode' false)" = "run=false" ] \
+    || { echo "  SHADOW a label substring matched"; ok=0; }
+  [ "$(shadow_decide "$d" 105 '' false 19)" = "run=true" ] \
+    || { echo "  SHADOW a sampled PR was skipped below the cap"; ok=0; }
+  [ "$(shadow_decide "$d" 105 '' false 20)" = "run=false" ] \
+    || { echo "  SHADOW the monthly cap was not enforced on the sample"; ok=0; }
+  [ "$(shadow_decide "$d" 105 '' true 20)" = "run=false" ] \
+    || { echo "  SHADOW the monthly cap was not enforced on a forced run"; ok=0; }
+  [ "$(shadow_decide "$d" 55 'shadow' false 20)" = "run=true" ] \
+    || { echo "  SHADOW the explicit shadow label did not override the cap"; ok=0; }
+
+  # The selective download body: executed against a stub gh, a hit and a miss.
+  printf '%s\n' "$(shadow_download_body)" > "$d/download.sh"
+  if [ ! -s "$d/download.sh" ]; then
+    echo "  SHADOW could not extract the selective download body"; ok=0
+  else
+    mkdir -p "$d/bin" "$d/fixtures/execution-results" "$d/fixtures/execution-plan"
+    printf '[]\n' > "$d/fixtures/execution-results/execution-results.json"
+    printf '{}\n' > "$d/fixtures/execution-plan/execution-plan.json"
+    cat > "$d/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+if [ "$1 $2" = "run list" ]; then
+  [ "${GH_NO_RUN:-0}" = "1" ] || echo 123
+  exit 0
+fi
+if [ "$1 $2" = "run download" ]; then
+  shift 2
+  name=""; dest=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -n) name="$2"; shift 2 ;;
+      -D) dest="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  src="${GH_FIXTURES:-}/$name"
+  [ -d "$src" ] || exit 1
+  mkdir -p "$dest"; cp -R "$src"/. "$dest"/
+  exit 0
+fi
+exit 1
+STUB
+    chmod +x "$d/bin/gh"
+    mkdir -p "$d/work1" "$d/work2"
+    ( cd "$d/work1" \
+      && PATH="$d/bin:$PATH" GH_FIXTURES="$d/fixtures" GH_TOKEN=x \
+        GITHUB_REPOSITORY=acme/dspace HEAD_SHA=abc123 HEAD_REF=main \
+        GITHUB_OUTPUT="$d/out1" bash "$d/download.sh" ) >/dev/null 2>&1
+    grep -q 'available=true' "$d/out1" 2>/dev/null \
+      && [ -f "$d/work1/target/test-graph/selective/execution-results.json" ] \
+      && [ -f "$d/work1/target/test-graph/selective/execution-plan.json" ] \
+      || { echo "  SHADOW selective download body did not fetch the artifacts"; ok=0; }
+    ( cd "$d/work2" \
+      && PATH="$d/bin:$PATH" GH_FIXTURES="$d/fixtures" GH_NO_RUN=1 GH_TOKEN=x \
+        GITHUB_REPOSITORY=acme/dspace HEAD_SHA=abc123 HEAD_REF=main \
+        GITHUB_OUTPUT="$d/out2" bash "$d/download.sh" ) >/dev/null 2>&1
+    grep -q 'available=false' "$d/out2" 2>/dev/null \
+      && grep -q 'NOT MEASURED' "$d/work2/target/test-graph/shadow/shadow-summary.txt" \
+      || { echo "  SHADOW a missing artifact was not surfaced as not measured"; ok=0; }
+  fi
+
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
+    python3 - "$SHADOW_YML" <<'PY' || { echo "  SHADOW workflow structure is wrong"; ok=0; }
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+triggers = doc.get('on', doc.get(True))
+assert 'pull_request' in triggers, 'pull_request trigger missing'
+concurrency = doc.get('concurrency') or {}
+assert 'shadow-validation' in str(concurrency.get('group')), concurrency
+assert concurrency.get('cancel-in-progress') is False, concurrency
+jobs = doc['jobs']
+assert {'decide', 'shadow'} <= set(jobs), jobs
+decide, shadow = jobs['decide'], jobs['shadow']
+for name, job in jobs.items():
+    assert job.get('continue-on-error') is True, f'{name} is not fail-open'
+assert shadow.get('timeout-minutes') == 360, 'shadow job timeout must be 360'
+assert shadow.get('needs') == 'decide', shadow.get('needs')
+assert 'needs.decide.outputs.run' in (shadow.get('if') or ''), shadow.get('if')
+decision = next(s for s in decide['steps'] if s.get('id') == 'decision')
+env = decision['env']
+assert env['SAMPLE_RATE'] == '10', 'sample rate must be documented as 10%'
+assert env['SHADOW_MONTHLY_CAP'] == '20', env
+assert 'SHADOW_RUNS_THIS_MONTH' in env, env
+budget = next(s for s in decide['steps'] if s.get('id') == 'budget')
+assert 'GH_TOKEN' in (budget.get('env') or {}), budget
+steps = shadow['steps']
+full = next(s for s in steps if s.get('name') == 'Run full reference suite')
+assert full.get('timeout-minutes') == 360, 'full suite timeout must be 360'
+assert full.get('continue-on-error') is True, 'full suite must be fail-open'
+run = full.get('run') or ''
+assert 'mvn -B -V -fae install -P-assembly' in run, run
+assert '-DskipUnitTests=false' in run and '-DskipIntegrationTests=false' in run, run
+download = next(s for s in steps if s.get('name') == 'Download selective plan and results')
+assert 'execution-results' in (download.get('run') or ''), 'selective results not downloaded'
+assert 'execution-plan' in (download.get('run') or ''), 'selective plan not downloaded'
+record = next(s for s in steps if s.get('name') == 'Record full reference results')
+assert 'shadow-reference.py' in (record.get('run') or ''), record
+assert '--status' in (record.get('run') or ''), record
+rerun = next(s for s in steps if s.get('name') == 'Rerun failures once for flaky evidence')
+assert 'rerun-results.json' in (rerun.get('run') or ''), rerun
+report = next(s for s in steps if 'ShadowReportCommand' in (s.get('run') or ''))
+cmd = report['run']
+assert '--selective' in cmd and '--full' in cmd and '--out' in cmd, cmd
+assert 'reference-status.json' in cmd, 'the report must require a complete reference'
+assert report.get('continue-on-error') is True, 'report step must be fail-open'
+not_measured = next(s for s in steps if s.get('name') == 'Mark the run as not measured')
+assert 'exit 1' in (not_measured.get('run') or ''), not_measured
+upload = [s for s in steps if 'upload-artifact' in (s.get('uses') or '')]
+assert upload, 'no report artifact upload'
+paths = str(upload[0].get('with', {}).get('path', ''))
+for wanted in ('shadow-report.json', 'shadow-summary.txt', 'full-results.json',
+               'execution-results.json'):
+    assert wanted in paths, (wanted, paths)
+PY
+  else
+    echo "  SHADOW YAML probe skipped (python3/yaml absent)"
+    SKIPPED=1
+    grep -q 'pull_request:' "$SHADOW_YML" \
+      || { echo "  SHADOW pull_request trigger missing"; ok=0; }
+    [ "$(grep -c 'timeout-minutes: 360' "$SHADOW_YML")" -ge 2 ] \
+      || { echo "  SHADOW 360-minute timeout missing"; ok=0; }
+    grep -q 'continue-on-error: true' "$SHADOW_YML" \
+      || { echo "  SHADOW fail-open missing"; ok=0; }
+    grep -q 'ShadowReportCommand' "$SHADOW_YML" \
+      || { echo "  SHADOW CLI invocation missing"; ok=0; }
+    grep -q 'concurrency:' "$SHADOW_YML" \
+      || { echo "  SHADOW concurrency group missing"; ok=0; }
+    grep -q 'name: shadow-validation-report' "$SHADOW_YML" \
+      || { echo "  SHADOW report artifact upload missing"; ok=0; }
+  fi
+
+  # The reference converter on real XML fixtures.
+  d="$(newtmp)"
+  ref="$d/ref"
+  mkdir -p "$ref/target/surefire-reports" "$ref/dspace-api/target/surefire-reports" \
+    "$ref/dspace-api/target/failsafe-reports"
+  cat > "$ref/target/surefire-reports/TEST-org.RootTest.xml" <<'XML'
+<testsuite name="org.RootTest"><testcase classname="org.RootTest" name="ok" time="0.5"/></testsuite>
+XML
+  cat > "$ref/dspace-api/target/surefire-reports/TEST-org.dspace.PassingTest.xml" <<'XML'
+<testsuite name="org.dspace.PassingTest">
+  <testcase classname="org.dspace.PassingTest" name="a" time="0.25"/>
+  <testcase classname="org.dspace.PassingTest" name="b" time="0.25"/>
+</testsuite>
+XML
+  cat > "$ref/dspace-api/target/failsafe-reports/TEST-org.dspace.FooIT.xml" <<'XML'
+<testsuite name="org.dspace.FooIT">
+  <testcase classname="org.dspace.FooIT" name="fails" time="1.0">
+    <failure message="boom">trace</failure>
+  </testcase>
+</testsuite>
+XML
+  printf '<testsuite><testcase' > "$ref/dspace-api/target/surefire-reports/TEST-truncated.xml"
+  if python3 "$TG/shadow-reference.py" --root "$ref" \
+       --out "$d/full.json" --status "$d/status.json" >/dev/null 2>&1; then
+    python3 - "$d/full.json" "$d/status.json" <<'PY' || ok=0
+import json, sys
+rows = json.load(open(sys.argv[1]))
+status = json.load(open(sys.argv[2]))
+mods = {(r['module'], r['testClass']): r for r in rows}
+assert ('.', 'org.RootTest') in mods, mods.keys()
+assert mods[('dspace-api', 'org.dspace.PassingTest')]['state'] == 'DONE', mods
+assert mods[('dspace-api', 'org.dspace.FooIT')]['state'] == 'FAILED', mods
+assert mods[('dspace-api', 'org.dspace.FooIT')]['failureMessage'] == 'boom', mods
+assert status['unparseableReports'], status
+assert status['complete'] is False, status
+PY
+  else
+    echo "  SHADOW reference converter fixture failed"; ok=0
+  fi
+  # A complete reference needs the reactor summary, every module's reports and
+  # a parseable log; a SKIPPED module makes it incomplete.
+  d="$(newtmp)"
+  ref="$d/ref"
+  mkdir -p "$ref/a/src/test/java" "$ref/a/target/surefire-reports" \
+    "$ref/b/src/test/java" "$ref/b/target/surefire-reports"
+  printf '<project><artifactId>parent</artifactId><modules><module>a</module><module>b</module></modules></project>\n' \
+    > "$ref/pom.xml"
+  printf '<project><artifactId>a</artifactId><name>Module A</name></project>\n' > "$ref/a/pom.xml"
+  printf '<project><artifactId>b</artifactId><name>Module B</name></project>\n' > "$ref/b/pom.xml"
+  printf '<testsuite name="ATest"><testcase classname="ATest" name="a" time="0.1"/></testsuite>\n' \
+    > "$ref/a/target/surefire-reports/TEST-ATest.xml"
+  printf '<testsuite name="BTest"><testcase classname="BTest" name="b" time="0.1"/></testsuite>\n' \
+    > "$ref/b/target/surefire-reports/TEST-BTest.xml"
+  cat > "$d/maven-ok.log" <<'LOG'
+[INFO] Reactor Summary for parent:
+[INFO]
+[INFO] Module A ............................................... SUCCESS [  1.0 s]
+[INFO] Module B ............................................... SUCCESS [  2.0 s]
+[INFO] BUILD SUCCESS
+LOG
+  cat > "$d/maven-skipped.log" <<'LOG'
+[INFO] Reactor Summary for parent:
+[INFO]
+[INFO] Module A ............................................... FAILURE [  1.0 s]
+[INFO] Module B ............................................... SKIPPED [  2.0 s]
+[INFO] BUILD FAILURE
+LOG
+  if python3 "$TG/shadow-reference.py" --root "$ref" --out "$d/ok.json" \
+       --status "$d/ok-status.json" --maven-log "$d/maven-ok.log" --maven-exit 0 \
+       >/dev/null 2>&1 \
+     && python3 "$TG/shadow-reference.py" --root "$ref" --out "$d/skip.json" \
+       --status "$d/skip-status.json" --maven-log "$d/maven-skipped.log" --maven-exit 1 \
+       >/dev/null 2>&1 \
+     && python3 - "$d/ok-status.json" "$d/skip-status.json" <<'PY'
+import json, sys
+ok = json.load(open(sys.argv[1]))
+skipped = json.load(open(sys.argv[2]))
+assert ok['complete'] is True, ok
+assert ok['modulesWithReports'] == ['a', 'b'], ok
+assert skipped['complete'] is False, skipped
+assert skipped['skippedModules'] == ['b'], skipped
+assert skipped['buildResult'] == 'FAILURE', skipped
+PY
+  then :; else
+    echo "  SHADOW reactor completeness fixture failed"; ok=0
+  fi
+
+  if ! shadow_runtime_ok; then
+    echo "  SHADOW executable probe skipped (javac, java or Jackson jars absent)"
+    SKIPPED=1
+  else
+    cp="$(find_jar com/fasterxml/jackson/core/jackson-databind):$(find_jar com/fasterxml/jackson/core/jackson-core):$(find_jar com/fasterxml/jackson/core/jackson-annotations)"
+    d="$(newtmp)"
+    classes="$d/classes"
+    mkdir -p "$classes"
+    # shellcheck disable=SC2046 # fixture paths never contain spaces
+    javac -cp "$cp" -d "$classes" \
+      $(find "$TG/src/main/java/org/dspace/testgraph/scheduler" -name '*.java') \
+      > "$d/javac.log" 2>&1 \
+      || { echo "  SHADOW javac failed:"; sed 's/^/    /' "$d/javac.log"; ok=0; }
+    cat > "$d/zero-selective.json" <<'JSON'
+[{"module":"dspace-api","testClass":"org.dspace.A","state":"FAILED","exitCode":1,"durationMs":10,"failureMessage":"boom"},
+ {"module":"dspace-api","testClass":"org.dspace.B","state":"DONE","exitCode":0,"durationMs":10,"failureMessage":null}]
+JSON
+    cp "$d/zero-selective.json" "$d/zero-full.json"
+    cat > "$d/miss-selective.json" <<'JSON'
+[{"module":"dspace-api","testClass":"org.dspace.A","state":"SKIPPED","exitCode":0,"durationMs":0,"failureMessage":null}]
+JSON
+    cat > "$d/miss-full.json" <<'JSON'
+[{"module":"dspace-api","testClass":"org.dspace.A","state":"FAILED","exitCode":1,"durationMs":10,"failureMessage":"boom"}]
+JSON
+    cat > "$d/miss-rerun.json" <<'JSON'
+[{"module":"dspace-api","testClass":"org.dspace.A","state":"FAILED","exitCode":1,"durationMs":10,"failureMessage":"boom"}]
+JSON
+    cat > "$d/flaky-tp-selective.json" <<'JSON'
+[{"module":"dspace-api","testClass":"org.dspace.A","state":"FAILED","exitCode":1,"durationMs":10,"failureMessage":"boom"}]
+JSON
+    cp "$d/flaky-tp-selective.json" "$d/flaky-tp-full.json"
+    cat > "$d/flaky-tp-rerun.json" <<'JSON'
+[{"module":"dspace-api","testClass":"org.dspace.A","state":"DONE","exitCode":0,"durationMs":10,"failureMessage":null}]
+JSON
+    printf '[oops\n' > "$d/invalid.json"
+    printf '{"dspace-api:org.dspace.A":"MISSED_DEPENDENCY"}\n' > "$d/causes.json"
+    run_cli() {
+      java -cp "$classes:$cp" org.dspace.testgraph.scheduler.ShadowReportCommand \
+        "$@" > "$d/cli.out" 2> "$d/cli.err"
+    }
+    rc=0; run_cli --selective "$d/zero-selective.json" --full "$d/zero-full.json" \
+      --commit a --out "$d/zero-report.json" --summary "$d/zero-summary.txt" || rc=$?
+    if [ "$rc" -eq 0 ] \
+       && grep -q '"zeroUnexplainedFalseNegatives":true' "$d/zero-report.json" \
+       && grep -q 'publication: bound not met' "$d/zero-summary.txt"; then :; else
+      echo "  SHADOW zero-FN fixture rc=$rc:"; sed 's/^/    /' "$d/cli.err"; ok=0
+    fi
+    rc=0; run_cli --selective "$d/miss-selective.json" --full "$d/miss-full.json" \
+      --out "$d/miss-report.json" --summary "$d/miss-summary.txt" || rc=$?
+    if [ "$rc" -eq 1 ] \
+       && grep -q '"unexplainedFalseNegatives":1' "$d/miss-report.json"; then :; else
+      echo "  SHADOW unexplained-FN fixture rc=$rc:"; sed 's/^/    /' "$d/cli.err"; ok=0
+    fi
+    rc=0; run_cli --selective "$d/miss-selective.json" --full "$d/miss-full.json" \
+      --rerun "$d/miss-rerun.json" \
+      --causes "$d/causes.json" \
+      --out "$d/miss-dep-report.json" || rc=$?
+    if [ "$rc" -eq 1 ] \
+       && grep -q '"zeroMissedDependencyFalseNegatives":false' "$d/miss-dep-report.json"; then :; else
+      echo "  SHADOW missed-dependency fixture rc=$rc (want 1):"; sed 's/^/    /' "$d/cli.err"; ok=0
+    fi
+    rc=0; run_cli --selective "$d/flaky-tp-selective.json" --full "$d/flaky-tp-full.json" \
+      --rerun "$d/flaky-tp-rerun.json" --out "$d/flaky-tp-report.json" || rc=$?
+    if [ "$rc" -eq 0 ] \
+       && grep -q '"failureEvents":0' "$d/flaky-tp-report.json" \
+       && grep -q '"flakyTruePositives":1' "$d/flaky-tp-report.json"; then :; else
+      echo "  SHADOW flaky-TP fixture rc=$rc (want 0, failureEvents 0):"; \
+        sed 's/^/    /' "$d/cli.err"; ok=0
+    fi
+    rc=0; run_cli --selective "$d/zero-selective.json" --full "$d/zero-full.json" \
+      --out "$d/same.txt" --summary "$d/same.txt" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+      echo "  SHADOW identical --out/--summary rc=$rc (want 2)"; ok=0
+    fi
+    rc=0; run_cli --selective "$d/zero-selective.json" --full "$d/zero-full.json" \
+      --out "$d/zero-selective.json" || rc=$?
+    if [ "$rc" -ne 2 ]; then
+      echo "  SHADOW --out over an input rc=$rc (want 2)"; ok=0
+    fi
+    rc=0; run_cli --selective "$d/zero-selective.json" --full "$d/zero-full.json" \
+      --commit b --out "$d/zero-report-b.json" >/dev/null 2>&1 || rc=$?
+    rc=0; run_cli --aggregate "$d/zero-report.json" --aggregate "$d/zero-report-b.json" \
+      --out "$d/aggregate.json" || rc=$?
+    if [ "$rc" -eq 0 ] && grep -q '"replays":2' "$d/aggregate.json"; then :; else
+      echo "  SHADOW aggregate fixture rc=$rc:"; sed 's/^/    /' "$d/cli.err"; ok=0
+    fi
+    rc=0; run_cli --selective "$d/invalid.json" --full "$d/zero-full.json" || rc=$?
+    if [ "$rc" -ne 2 ]; then echo "  SHADOW invalid-input fixture rc=$rc (want 2)"; ok=0; fi
+
+    # Mutation probe: the flaky-TP exclusion must be load-bearing for the
+    # flaky-TP fixture (otherwise the fixture would pass on the bug).
+    local mut
+    for mut in tp fn; do
+      cp -R "$TG/src/main/java" "$d/mut-$mut-src"
+      if [ "$mut" = tp ]; then
+        sed -i 's/caught += comparison.recallConfirmedFailures();/caught += comparison.confirmedFailures();/' \
+          "$d/mut-$mut-src/org/dspace/testgraph/scheduler/ReplayHarness.java"
+      else
+        sed -i 's/int failureEvents = caught + total - flaky;/int failureEvents = caught + total;/' \
+          "$d/mut-$mut-src/org/dspace/testgraph/scheduler/ReplayHarness.java"
+      fi
+      if javac -cp "$cp" -d "$d/mut-$mut-classes" \
+           $(find "$d/mut-$mut-src" -name '*.java') > "$d/mut-$mut-javac.log" 2>&1; then
+        rc=0
+        if [ "$mut" = tp ]; then
+          java -cp "$d/mut-$mut-classes:$cp" \
+            org.dspace.testgraph.scheduler.ShadowReportCommand \
+            --selective "$d/flaky-tp-selective.json" --full "$d/flaky-tp-full.json" \
+            --rerun "$d/flaky-tp-rerun.json" --out "$d/mut-$mut.json" \
+            >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -eq 0 ] && grep -q '"failureEvents":1' "$d/mut-$mut.json"; then
+            :
+          else
+            echo "  SHADOW mutation $mut survived the flaky-TP fixture (rc=$rc)"; ok=0
+          fi
+        else
+          java -cp "$d/mut-$mut-classes:$cp" \
+            org.dspace.testgraph.scheduler.ShadowReportCommand \
+            --selective "$d/miss-selective.json" --full "$d/miss-full.json" \
+            --rerun "$d/flaky-tp-rerun.json" --out "$d/mut-$mut.json" \
+            >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -eq 2 ]; then
+            :
+          else
+            echo "  SHADOW mutation $mut survived the flaky-FN invariant (rc=$rc)"; ok=0
+          fi
+        fi
+      else
+        echo "  SHADOW mutation $mut did not compile:"; \
+          sed 's/^/    /' "$d/mut-$mut-javac.log"; ok=0
+      fi
+    done
+  fi
+
+  if [ "$ok" -eq 1 ]; then pass "SHADOW replay report CLI, converter and workflow gating"
+  else fail "SHADOW replay report CLI, converter and workflow gating"; fi
+}
+
+shadow
 s1
 g6
 

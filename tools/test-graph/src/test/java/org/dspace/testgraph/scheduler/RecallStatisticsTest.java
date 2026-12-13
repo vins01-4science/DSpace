@@ -166,6 +166,19 @@ class RecallStatisticsTest {
     }
 
     @Test
+    void matchesTheScipyReferenceValues() {
+        // Cross-checked with scipy.stats.beta.ppf(0.025, x, n - x + 1).
+        assertEquals(
+                0.9900259451730535,
+                RecallStatistics.clopperPearsonLowerBound(368, 368),
+                TOLERANCE);
+        assertEquals(
+                0.5158622513140334,
+                RecallStatistics.clopperPearsonLowerBound(10, 12),
+                TOLERANCE);
+    }
+
+    @Test
     void failureEventsAreSizedOnTheExactClopperPearsonBound() {
         // Exact CP sizing, not the rule of three (which would say 300 for 99%).
         assertEquals(368, RecallStatistics.failureEventsForLowerBound(0.99));
