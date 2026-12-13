@@ -217,25 +217,53 @@ current worktree G6 fails; see §7.
 **515 test classes** total (heuristic classification by file name, same rule
 the sharding uses).
 
+### Published `impact-index` artifact (measured from the artifact, 2026-12-13)
+
+Downloaded with `gh run download 37292277650 -n impact-index` from
+`vins01-4science/DSpace` (`Impact Index (baseline)`, head `3faa5f1e7b5`,
+2026-10-05):
+
+| Metric | Value |
+| --- | --- |
+| `root-index.sqlite` size | 18,579,456 bytes (≈18.6 MB; 17.7 MiB) |
+| `built-from.txt` | `3faa5f1e7b587db6bf3074b52de4d172f049a0ae` |
+| `cov_test` rows | 5,857 |
+| `class_refs` rows | 14,857 |
+| `PRAGMA user_version` | 0 |
+| `meta` | `reflection_model=1` only |
+
+The artifact is **LEGACY**: it has no `meta.format_version`/`source_commit`/
+`content_hash`, so the current consumer exits 3 and the PR gate falls back to
+the full reactor until a baseline is rebuilt with the new format (see
+`OPEN-FINDINGS.md` MF-11). The schema described in §3 is the legacy schema at
+the baseline commit; the current index format is summarized in `STATUS.md`.
+
 ### Not yet measured (requires CI run history)
 
 - Wall-clock duration of the full baseline rebuild, merge patch and PR gate.
 - First-feedback duration of `test-affected.yml`.
-- Index artifact size and number of indexed tests.
 - Fallback frequency.
 
-These need the Actions run history of the target repository; record them
-before M1 changes behavior.
+These need the Actions run history of the target repository.
 
-The local regression harness is not blocked. At HEAD (`3faa5f1e7b5`,
-2026-12-13) `bash tools/test-graph/tests/run-local-checks.sh` passes **19
-checks** and exits **0**. In the current worktree it is 18 PASS + 1 FAIL: G6
-fails because the uncommitted M1 index-format check rejects G6's legacy fixture
-index (`no meta.format_version`); the fixture update is pending elsewhere. So
-the verified statement is "green at HEAD", not "green in the worktree". An
-earlier attempt through the `ctx_execute` sandbox failed with a context.db
-schema mismatch; that is a sandbox/tooling failure, unrelated to the shell
-harness, which passes when run directly.
+The local regression harness is not blocked. At HEAD `9e7c6613c15`,
+run sequentially on 2026-12-13 (exit code in parentheses):
+
+| Command | Last result |
+| --- | --- |
+| `bash tools/test-graph/tests/run-index-checks.sh` | 167 passed, 0 failed (0) |
+| `bash tools/test-graph/tests/run-spring-annotation-checks.sh` | 8 passed, 0 failed (0) |
+| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED (0) |
+
+The scheduler JUnit suite has 162 tests in Surefire reports with 0 failures,
+0 errors and 0 skips (reports timestamped 2026-12-13T13:22; the suite was not
+re-executed during the documentation pass because the `ctx_execute` sandbox
+fails with a `context.db` schema mismatch, version 10 vs expected 6. That is a
+sandbox/tooling failure, unrelated to the shell harness). Running the three
+harnesses concurrently produced one transient `R2 affected.sh run crashed`;
+the root cause was not investigated and is not reproduced by sequential runs.
+G6 passes in the current worktree; the "G6 fails" sentence at the end of §6 is
+superseded.
 
 ## 8. Gap analysis against `SPEC.md`
 
@@ -269,7 +297,12 @@ Missing (maps to milestones):
 - [ ] Packaging model for `tools/test-graph/` decided (multi-file Java on JDK 21 needs compilation).
 - [ ] Savings target and Phase 2 go/no-go criteria defined.
 - [x] `run-local-checks.sh` executed green on a machine with the tool jars
-  (at HEAD: 19 PASS, exit 0, 2026-12-13; the current worktree fails G6 on the
-  uncommitted M1 format check, fixture update pending).
+  (at `9e7c6613c15`, 2026-12-13: ALL LOCAL CHECKS PASSED; `run-index-checks.sh`
+  167 passed, `run-spring-annotation-checks.sh` 8 passed; see §7).
+
+Status 2026-12-13: the M1–M3 scheduler code exists in `tools/test-graph`
+(commits `d782581f650`, `3652bda4444`) while CI timings, recall, packaging and
+the savings target remain open, so the M0 gate above is not formally closed
+(`OPEN-FINDINGS.md` MF-05).
 
 M1 does not start until every unchecked item above is closed (see PLAN M0).

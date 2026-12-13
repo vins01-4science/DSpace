@@ -56,21 +56,21 @@ Understand and freeze the current behavior before modifying it.
 
 ### Tasks
 
-- [ ] Inspect `TestGraph.java`.
-- [ ] Inspect `dspace-test-trace`.
-- [ ] Inspect SQLite schema.
-- [ ] Inspect `affected.sh`.
-- [ ] Inspect UT and IT filtering.
-- [ ] Inspect index generation.
-- [ ] Inspect incremental merge workflow.
-- [ ] Inspect baseline artifact retrieval.
-- [ ] Identify existing test execution contracts.
+- [x] Inspect `TestGraph.java`.
+- [x] Inspect `dspace-test-trace`.
+- [x] Inspect SQLite schema.
+- [x] Inspect `affected.sh`.
+- [x] Inspect UT and IT filtering.
+- [x] Inspect index generation.
+- [x] Inspect incremental merge workflow.
+- [x] Inspect baseline artifact retrieval.
+- [x] Identify existing test execution contracts.
 - [ ] Record representative baseline execution times from Actions history (full rebuild, merge patch, PR gate, first feedback, fallback frequency).
 - [ ] Measure, per module and test type, impact-analysis time vs. Maven reactor + Spring/DB bootstrap time (input to the Phase 2 gate).
 - [ ] Measure the recall and selection ratio of the current selector by replaying historical commits against full-suite results (baseline for "no worse").
 - [ ] Decide the build/packaging model for `tools/test-graph/` (multi-file Java needs compilation on JDK 21; single-file source launch does not support multiple files) and how `run.sh` and CI invoke it.
 - [ ] Define a target for CI-time savings and the go/no-go criteria for Phase 2.
-- [ ] Run `run-local-checks.sh` green on a machine with the tool jars.
+- [x] Run `run-local-checks.sh` green on a machine with the tool jars (2026-12-13, `9e7c6613c15`).
 
 ### Deliverables
 
@@ -103,16 +103,16 @@ Introduce a formal execution plan between impact analysis and Maven execution.
 
 - [ ] Implement the packaging model decided in M0.
 - [ ] Define test identity as `(module, FQCN)` consumed directly from `TestGraph` (preserving `affected.sh` `ut.csv`/`it.csv` only for backward compatibility).
-- [ ] Define `ExecutionPlan`.
-- [ ] Define `ExecutionCandidate`.
-- [ ] Define `ExecutionWave`.
-- [ ] Define `TestType`.
-- [ ] Define `ImpactReason`.
-- [ ] Define `FallbackReason`.
-- [ ] Add JSON serialization.
-- [ ] Add plan validation.
-- [ ] Add deterministic sorting.
-- [ ] Add plan schema versioning.
+- [x] Define `ExecutionPlan`.
+- [x] Define `ExecutionCandidate`.
+- [x] Define `ExecutionWave`.
+- [x] Define `TestType`.
+- [x] Define `ImpactReason`.
+- [x] Define `FallbackReason`.
+- [x] Add JSON serialization.
+- [x] Add plan validation.
+- [x] Add deterministic sorting.
+- [x] Add plan schema versioning.
 
 ### Suggested classes
 
@@ -180,12 +180,12 @@ Execute test waves progressively without waiting for the entire impact-analysis 
 - [ ] Implement deep selection.
 - [ ] Implement risk-enrichment selection.
 - [ ] Implement asynchronous analysis orchestration.
-- [ ] Implement test deduplication.
-- [ ] Implement monotonic candidate merging.
-- [ ] Implement execution status tracking.
-- [ ] Implement failure propagation.
+- [x] Implement test deduplication.
+- [x] Implement monotonic candidate merging.
+- [x] Implement execution status tracking.
+- [x] Implement failure propagation.
 - [ ] Implement Maven execution adapters.
-- [ ] Preserve UT/IT separation.
+- [x] Preserve UT/IT separation.
 
 ### Suggested classes
 
@@ -241,14 +241,14 @@ Introduce persistent execution history without external commercial dependencies.
 
 ### Tasks
 
-- [ ] Define separate persistent history store (not inside `impact-index.sqlite`) and its schema migrations.
-- [ ] Store execution duration.
-- [ ] Store test outcomes.
-- [ ] Store failure history.
-- [ ] Calculate rolling average duration.
-- [ ] Calculate failure frequency.
-- [ ] Detect potentially flaky tests.
-- [ ] Introduce configurable risk scoring.
+- [x] Define separate persistent history store (not inside `impact-index.sqlite`) and its schema migrations.
+- [x] Store execution duration.
+- [x] Store test outcomes.
+- [x] Store failure history.
+- [x] Calculate rolling average duration.
+- [x] Calculate failure frequency.
+- [x] Detect potentially flaky tests.
+- [x] Introduce configurable risk scoring.
 - [ ] Use historical duration for scheduling.
 
 ### Suggested classes
