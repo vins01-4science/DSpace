@@ -85,13 +85,18 @@ public final class ShadowComparison {
      * @param confirmedFailures   full-suite failures also failed by the selective run
      * @param unreproducedFailures full-suite failures the selective run passed
      * @param selectiveOnlyFailures selective failures that passed in the full run
+     * @param flakyConfirmedFailures confirmed failures that passed on rerun: flaky
+     *                            true positives, excluded from recall by protocol §2
+     * @param rerunCoveredFailures full-suite failures with at least one rerun row
      */
     public record Report(
             List<FalseNegative> falseNegatives,
             int fullSuiteFailures,
             int confirmedFailures,
             int unreproducedFailures,
-            int selectiveOnlyFailures) {
+            int selectiveOnlyFailures,
+            int flakyConfirmedFailures,
+            int rerunCoveredFailures) {
 
         public Report {
             if (falseNegatives == null) {
@@ -100,7 +105,9 @@ public final class ShadowComparison {
             if (fullSuiteFailures < 0
                     || confirmedFailures < 0
                     || unreproducedFailures < 0
-                    || selectiveOnlyFailures < 0) {
+                    || selectiveOnlyFailures < 0
+                    || flakyConfirmedFailures < 0
+                    || rerunCoveredFailures < 0) {
                 throw new IllegalArgumentException("counts must be >= 0");
             }
             if (confirmedFailures + unreproducedFailures + falseNegatives.size()
@@ -109,7 +116,33 @@ public final class ShadowComparison {
                         "fullSuiteFailures must equal confirmedFailures + "
                                 + "unreproducedFailures + false negatives");
             }
+            if (flakyConfirmedFailures > confirmedFailures) {
+                throw new IllegalArgumentException(
+                        "flakyConfirmedFailures must not exceed confirmedFailures");
+            }
+            if (rerunCoveredFailures > fullSuiteFailures) {
+                throw new IllegalArgumentException(
+                        "rerunCoveredFailures must not exceed fullSuiteFailures");
+            }
             falseNegatives = List.copyOf(falseNegatives);
+        }
+
+        /**
+         * Confirmed failures that count for recall: true positives minus the
+         * ones excluded as flaky. Protocol §2 excludes every failure that
+         * passes on rerun, caught or missed.
+         */
+        public int recallConfirmedFailures() {
+            return confirmedFailures - flakyConfirmedFailures;
+        }
+
+        /**
+         * True when every full-suite failure has at least one rerun row, so
+         * the flaky exclusion is backed by evidence (vacuously true with no
+         * failure).
+         */
+        public boolean rerunEvidenceComplete() {
+            return rerunCoveredFailures == fullSuiteFailures;
         }
 
         /** Number of false negatives with the given category. */
@@ -198,15 +231,26 @@ public final class ShadowComparison {
 
         Map<TestIdentity, ExecutionState> selectiveStates = mergeSelectiveStates(selectiveResults);
         Set<TestIdentity> rerunPasses = rerunPasses(rerunResults);
+        Set<TestIdentity> rerunSeen = rerunSeen(rerunResults);
         Set<TestIdentity> fullFailures = failingIdentities(fullResults);
 
         List<FalseNegative> falseNegatives = new ArrayList<>();
         int confirmedFailures = 0;
+        int flakyConfirmedFailures = 0;
         int unreproducedFailures = 0;
+        int rerunCoveredFailures = 0;
         for (TestIdentity identity : fullFailures) {
+            if (rerunSeen.contains(identity)) {
+                rerunCoveredFailures++;
+            }
             ExecutionState selectiveState = selectiveStates.get(identity);
             if (selectiveState == ExecutionState.FAILED) {
                 confirmedFailures++;
+                if (rerunPasses.contains(identity)) {
+                    // A caught failure that passes on rerun is flaky too: the
+                    // protocol excludes it from recall, caught or missed.
+                    flakyConfirmedFailures++;
+                }
             } else if (selectiveState == ExecutionState.DONE) {
                 unreproducedFailures++;
             } else {
@@ -229,7 +273,9 @@ public final class ShadowComparison {
                 fullFailures.size(),
                 confirmedFailures,
                 unreproducedFailures,
-                selectiveOnlyFailures);
+                selectiveOnlyFailures,
+                flakyConfirmedFailures,
+                rerunCoveredFailures);
     }
 
     private static FalseNegative classify(
@@ -301,6 +347,15 @@ public final class ShadowComparison {
             }
         }
         return passes;
+    }
+
+    /** Every identity with at least one rerun row, whatever its outcome. */
+    private static Set<TestIdentity> rerunSeen(List<TestExecutionResult> rerunResults) {
+        Set<TestIdentity> seen = new LinkedHashSet<>();
+        for (TestExecutionResult result : rerunResults) {
+            seen.add(result.identity());
+        }
+        return seen;
     }
 
     private static void requireResults(List<TestExecutionResult> results, String name) {

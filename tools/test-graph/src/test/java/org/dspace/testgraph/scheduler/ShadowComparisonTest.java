@@ -45,6 +45,38 @@ class ShadowComparisonTest {
     }
 
     @Test
+    void coveredFailureThatPassesOnRerunIsAFlakyTruePositive() {
+        TestIdentity a = id("A");
+        ShadowComparison.Report report = ShadowComparison.compare(
+                List.of(failed(a)), List.of(failed(a)), List.of(passed(a)));
+        assertEquals(1, report.fullSuiteFailures());
+        assertEquals(1, report.confirmedFailures());
+        assertEquals(1, report.flakyConfirmedFailures());
+        assertEquals(0, report.recallConfirmedFailures());
+        assertTrue(report.rerunEvidenceComplete());
+    }
+
+    @Test
+    void rerunCoverageRequiresARerunRowForEveryFullFailure() {
+        TestIdentity a = id("A");
+        TestIdentity b = id("B");
+        ShadowComparison.Report report = ShadowComparison.compare(
+                List.of(failed(a), failed(b)),
+                List.of(failed(a), failed(b)),
+                List.of(failed(a)));
+        assertEquals(2, report.confirmedFailures());
+        assertEquals(1, report.rerunCoveredFailures());
+        assertFalse(report.rerunEvidenceComplete());
+    }
+
+    @Test
+    void rerunEvidenceIsCompleteWithoutFailures() {
+        ShadowComparison.Report report = ShadowComparison.compare(
+                List.of(passed(id("A"))), List.of(passed(id("A"))));
+        assertTrue(report.rerunEvidenceComplete());
+    }
+
+    @Test
     void skippedFailingTestIsUnexplainedFalseNegative() {
         TestIdentity a = id("A");
         ShadowComparison.Report report = ShadowComparison.compare(

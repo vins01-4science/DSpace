@@ -157,12 +157,142 @@ class ReplayHarnessTest {
         assertEquals(368, met.recall().failureEvents());
         assertEquals(368, met.recall().caughtFailureEvents());
         assertTrue(met.recall().boundMet());
-        assertEquals(ReplayHarness.BOUND_MET, met.recall().publication());
+        // No manifest: the corpus floor is never met, so nothing is published.
+        assertFalse(met.recall().minimumCorpusSizeMet());
+        assertFalse(met.recall().publicationEligible());
+        assertEquals(ReplayHarness.BOUND_NOT_MET, met.recall().publication());
 
         ReplayHarness.CorpusReport notMet = harness.replayWithoutManifest(
                 entries.subList(0, 367));
         assertEquals(367, notMet.recall().failureEvents());
         assertFalse(notMet.recall().boundMet());
+
+        CorpusManifest.CorpusEntry[] manifestEntries = new CorpusManifest.CorpusEntry[368];
+        List<ReplayHarness.ReplayEntry> rerunEntries = new ArrayList<>();
+        for (int i = 0; i < 368; i++) {
+            manifestEntries[i] = entry("c" + i);
+            rerunEntries.add(new ReplayHarness.ReplayEntry(
+                    entry("c" + i),
+                    List.of(failed("T" + i)),
+                    List.of(failed("T" + i)),
+                    List.of(failed("T" + i))));
+        }
+        // Same numbers without rerun evidence: the bound is met but the flaky
+        // exclusion is unbacked, so publication stays blocked.
+        ReplayHarness.CorpusReport noRerun =
+                harness.replay(manifest(manifestEntries), entries);
+        assertTrue(noRerun.recall().boundMet());
+        assertTrue(noRerun.recall().minimumCorpusSizeMet());
+        assertFalse(noRerun.recall().rerunEvidenceComplete());
+        assertFalse(noRerun.recall().publicationEligible());
+        assertEquals(ReplayHarness.BOUND_NOT_MET, noRerun.recall().publication());
+
+        ReplayHarness.CorpusReport published =
+                harness.replay(manifest(manifestEntries), rerunEntries);
+        assertTrue(published.recall().boundMet());
+        assertTrue(published.recall().minimumCorpusSizeMet());
+        assertTrue(published.recall().rerunEvidenceComplete());
+        assertTrue(published.recall().publicationEligible());
+        assertEquals(ReplayHarness.BOUND_MET, published.recall().publication());
+    }
+
+    @Test
+    void flakyTruePositivesAreExcludedFromRecall() {
+        List<ReplayHarness.ReplayEntry> entries = new ArrayList<>();
+        for (int i = 0; i < 367; i++) {
+            entries.add(replay(
+                    "c" + i, List.of(failed("T" + i)), List.of(failed("T" + i))));
+        }
+        entries.add(new ReplayHarness.ReplayEntry(
+                entry("flaky"),
+                List.of(failed("TF")),
+                List.of(failed("TF")),
+                List.of(passed("TF"))));
+
+        ReplayHarness.CorpusReport report = harness.replayWithoutManifest(entries);
+
+        // Protocol §2 excludes the rerun-passing caught failure: 367 events,
+        // not 368, so the 99% bound is no longer met.
+        assertEquals(367, report.recall().failureEvents());
+        assertEquals(367, report.recall().caughtFailureEvents());
+        assertEquals(1, report.recall().flakyTruePositives());
+        assertEquals(
+                RecallStatistics.clopperPearsonLowerBound(367, 367),
+                report.recall().recallLowerBound95());
+        assertTrue(RecallStatistics.clopperPearsonLowerBound(368, 368)
+                >= ReplayHarness.TARGET_RECALL);
+        assertFalse(report.recall().boundMet());
+    }
+
+    @Test
+    void deserializationRejectsATamperedReport() throws Exception {
+        ReplayHarness.CorpusReport report = harness.replayWithoutManifest(
+                List.of(replay("a", List.of(failed("A")), List.of(failed("A")))));
+        String json = report.toJson();
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ReplayHarness.CorpusReport.fromJson(
+                        tamper(json, "recallLowerBound95", 0.995)));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ReplayHarness.CorpusReport.fromJson(
+                        tamper(json, "recallPointEstimate", 0.5)));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ReplayHarness.CorpusReport.fromJson(
+                        tamper(json, "ruleOfThreeApproximation", 0.5)));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ReplayHarness.CorpusReport.fromJson(
+                        tamper(json, "requiredFailureEvents", 1)));
+    }
+
+    private static String tamper(String json, String field, Object value) throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper mapper =
+                new com.fasterxml.jackson.databind.ObjectMapper();
+        Map<String, Object> tree = mapper.readValue(
+                json, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {
+                });
+        tree.put(field, value);
+        return mapper.writeValueAsString(tree);
+    }
+
+    @Test
+    void aggregateRecomputesTheCorpusFromPublishedEntries() {
+        ReplayHarness.CorpusReport first = harness.replayWithoutManifest(
+                List.of(replay("a", List.of(failed("A")), List.of(failed("A")))));
+        ReplayHarness.CorpusReport second = harness.replayWithoutManifest(
+                List.of(replay("b", List.of(failed("B")), List.of(failed("B")))));
+
+        ReplayHarness.CorpusReport merged = harness.aggregate(List.of(first, second));
+
+        assertEquals(2, merged.replays());
+        assertEquals(2, merged.recall().failureEvents());
+        assertEquals(2, merged.recall().caughtFailureEvents());
+        assertEquals(ReplayHarness.NO_MANIFEST, merged.corpusManifestSha256());
+        assertFalse(merged.recall().minimumCorpusSizeMet());
+        assertThrows(IllegalArgumentException.class, () -> harness.aggregate(List.of(first, first)));
+        assertThrows(IllegalArgumentException.class, () -> harness.aggregate(List.of()));
+    }
+
+    @Test
+    void aggregateAppliesTheManifestHashAndFloor() {
+        ReplayHarness.CorpusReport first = harness.replayWithoutManifest(
+                List.of(replay("a", List.of(failed("A")), List.of(failed("A")))));
+        ReplayHarness.CorpusReport second = harness.replayWithoutManifest(
+                List.of(replay("b", List.of(failed("B")), List.of(failed("B")))));
+
+        ReplayHarness.CorpusReport merged =
+                harness.aggregate(manifest(entry("a"), entry("b")), List.of(second, first));
+
+        assertNotEquals(ReplayHarness.NO_MANIFEST, merged.corpusManifestSha256());
+        assertEquals("a", merged.entries().get(0).corpusEntry().commit());
+        assertEquals("b", merged.entries().get(1).corpusEntry().commit());
+        assertFalse(merged.recall().minimumCorpusSizeMet());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> harness.aggregate(manifest(entry("a")), List.of(second)));
     }
 
     @Test
@@ -209,6 +339,9 @@ class ReplayHarnessTest {
         assertEquals(report, ReplayHarness.CorpusReport.fromJson(json));
         assertTrue(json.contains("\"corpusManifestSha256\""), json);
         assertTrue(json.contains("\"publication\""), json);
+        // Protocol §7 shape: the recall block is flat next to the corpus fields.
+        assertTrue(json.contains("\"failureEvents\""), json);
+        assertFalse(json.contains("\"recall\":{"), json);
     }
 
     @Test

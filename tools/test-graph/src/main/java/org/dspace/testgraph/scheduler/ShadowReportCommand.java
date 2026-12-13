@@ -8,13 +8,18 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.dspace.testgraph.scheduler.ExecuteCommand.ExecutionResultRow;
 import org.dspace.testgraph.scheduler.ShadowComparison.FalseNegativeCategory;
 
@@ -41,22 +46,30 @@ import org.dspace.testgraph.scheduler.ShadowComparison.FalseNegativeCategory;
  * to stdout when the JSON went to a file, or to stderr when both would share
  * stdout: the summary never mixes with the JSON on the same stream.</p>
  *
- * <p><strong>Exit codes.</strong> {@code 0} no unexplained false negative,
- * {@code 1} at least one unexplained false negative, {@code 2} invalid input
- * or output (usage error, unreadable or invalid JSON, manifest mismatch,
- * unwritable output). Note that a missed-dependency false negative does not
- * change the exit code - it is explained - but it does block the published
- * bound, which the report makes explicit.</p>
+ * <p><strong>Exit codes.</strong> {@code 0} no blocking false negative,
+ * {@code 1} at least one blocking false negative (unexplained or
+ * missed dependency), {@code 2} invalid input or output (usage error,
+ * unreadable or invalid JSON, manifest mismatch, conflicting output paths,
+ * unwritable output). A missed-dependency false negative is explained but it
+ * is still a selection defect: it blocks both the exit code and the published
+ * bound.</p>
+ *
+ * <p><strong>Aggregation.</strong> With one or more {@code --aggregate}
+ * arguments the CLI merges previously published reports instead of running a
+ * new replay: the recall block is recomputed from the merged entries, an
+ * optional manifest supplies the corpus hash and floor, and a commit replayed
+ * twice is rejected. Aggregation cannot be combined with
+ * {@code --selective}, {@code --full} or {@code --commit}.</p>
  *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class ShadowReportCommand {
 
-    /** No unexplained false negative. */
+    /** No blocking false negative. */
     public static final int EXIT_SUCCESS = 0;
 
-    /** At least one unexplained false negative. */
-    public static final int EXIT_UNEXPLAINED_FALSE_NEGATIVES = 1;
+    /** At least one blocking false negative (unexplained or missed dependency). */
+    public static final int EXIT_BLOCKING_FALSE_NEGATIVES = 1;
 
     /** Usage error, unreadable/invalid input or unwritable output. */
     public static final int EXIT_INVALID_INPUT = 2;
@@ -73,6 +86,7 @@ public final class ShadowReportCommand {
     private static final String USAGE = String.join(
             System.lineSeparator(),
             "Usage: ShadowReportCommand --selective <file> --full <file> [options]",
+            "       ShadowReportCommand --aggregate <report.json> [--aggregate ...]",
             "  --selective <file>  results JSON of the selective run (ExecuteCommand output)",
             "  --full <file>       results JSON of the full reference suite (same schema)",
             "  --rerun <file>      rerun evidence, repeatable",
@@ -80,12 +94,14 @@ public final class ShadowReportCommand {
             "  --manifest <file>   CorpusManifest of the replay corpus",
             "  --commit <sha>      replay commit; selects the manifest entry when a",
             "                      manifest is given (default: the only entry)",
+            "  --aggregate <file>  merge a published report instead of replaying, repeatable",
             "  --out <file>        report JSON output (default: stdout)",
             "  --summary <file>    summary output (default: stdout, or stderr when the",
             "                      JSON goes to stdout)",
             "  -h, --help          print this help",
-            "Exit codes: 0 no unexplained false negative,",
-            "            1 any unexplained false negative, 2 invalid input or output.");
+            "Exit codes: 0 no blocking false negative,",
+            "            1 any blocking false negative (unexplained or missed dependency),",
+            "            2 invalid input or output.");
 
     private ShadowReportCommand() {
     }
@@ -112,6 +128,7 @@ public final class ShadowReportCommand {
             String outFile = null;
             String summaryFile = null;
             List<String> rerunFiles = new ArrayList<>();
+            List<String> aggregateFiles = new ArrayList<>();
 
             for (int i = 0; i < args.length; i++) {
                 String arg = args[i];
@@ -126,6 +143,7 @@ public final class ShadowReportCommand {
                     case "--causes" -> causesFile = value(args, ++i, arg);
                     case "--manifest" -> manifestFile = value(args, ++i, arg);
                     case "--commit" -> commit = value(args, ++i, arg);
+                    case "--aggregate" -> aggregateFiles.add(value(args, ++i, arg));
                     case "--out" -> outFile = value(args, ++i, arg);
                     case "--summary" -> summaryFile = value(args, ++i, arg);
                     default -> throw new IllegalArgumentException(
@@ -134,47 +152,94 @@ public final class ShadowReportCommand {
                                     : "unexpected argument: " + arg);
                 }
             }
-            if (selectiveFile == null) {
-                throw new IllegalArgumentException("--selective is required");
+            boolean aggregateMode = !aggregateFiles.isEmpty();
+            if (aggregateMode) {
+                if (selectiveFile != null || fullFile != null) {
+                    throw new IllegalArgumentException(
+                            "--aggregate cannot be combined with --selective or --full");
+                }
+                if (commit != null) {
+                    throw new IllegalArgumentException("--commit has no meaning with --aggregate");
+                }
+                if (!rerunFiles.isEmpty() || causesFile != null) {
+                    throw new IllegalArgumentException(
+                            "--rerun and --causes have no meaning with --aggregate: "
+                                    + "the reports already carry their evidence");
+                }
+            } else {
+                if (selectiveFile == null) {
+                    throw new IllegalArgumentException("--selective is required");
+                }
+                if (fullFile == null) {
+                    throw new IllegalArgumentException("--full is required");
+                }
             }
-            if (fullFile == null) {
-                throw new IllegalArgumentException("--full is required");
+            List<String> inputs = new ArrayList<>();
+            inputs.addAll(aggregateFiles);
+            if (selectiveFile != null) {
+                inputs.add(selectiveFile);
             }
+            if (fullFile != null) {
+                inputs.add(fullFile);
+            }
+            inputs.addAll(rerunFiles);
+            if (causesFile != null) {
+                inputs.add(causesFile);
+            }
+            if (manifestFile != null) {
+                inputs.add(manifestFile);
+            }
+            requireDistinctOutputs(outFile, summaryFile, inputs);
 
             CorpusManifest manifest = manifestFile == null
                     ? null
                     : CorpusManifest.load(Path.of(manifestFile));
-            CorpusManifest.CorpusEntry corpusEntry = corpusEntry(manifest, commit);
-            ReplayHarness.ReplayEntry entry = new ReplayHarness.ReplayEntry(
-                    corpusEntry,
-                    readResults(Path.of(selectiveFile)),
-                    readResults(Path.of(fullFile)),
-                    readAllResults(rerunFiles),
-                    causesFile == null ? Map.of() : readCauses(Path.of(causesFile)));
-
             ReplayHarness harness = new ReplayHarness();
-            ReplayHarness.CorpusReport report = manifest == null
-                    ? harness.replayWithoutManifest(List.of(entry))
-                    : harness.replayPartial(manifest, List.of(entry));
+            ReplayHarness.CorpusReport report;
+            if (aggregateMode) {
+                List<ReplayHarness.CorpusReport> reports = new ArrayList<>();
+                for (String file : aggregateFiles) {
+                    reports.add(ReplayHarness.CorpusReport.fromJson(
+                            Files.readString(Path.of(file))));
+                }
+                report = manifest == null
+                        ? harness.aggregate(reports)
+                        : harness.aggregate(manifest, reports);
+            } else {
+                CorpusManifest.CorpusEntry corpusEntry = corpusEntry(manifest, commit);
+                ReplayHarness.ReplayEntry entry = new ReplayHarness.ReplayEntry(
+                        corpusEntry,
+                        readResults(Path.of(selectiveFile)),
+                        readResults(Path.of(fullFile)),
+                        readAllResults(rerunFiles),
+                        causesFile == null ? Map.of() : readCauses(Path.of(causesFile)));
+                report = manifest == null
+                        ? harness.replayWithoutManifest(List.of(entry))
+                        : harness.replayPartial(manifest, List.of(entry));
+            }
 
+            String summary = summary(report, manifestFile == null
+                    ? null
+                    : sha256File(Path.of(manifestFile)));
             if (outFile == null) {
                 out.println(report.toJson());
                 if (summaryFile == null) {
-                    err.println(summary(report));
+                    err.println(summary);
                 } else {
-                    write(summaryFile, summary(report));
+                    write(summaryFile, summary);
                 }
             } else {
                 write(outFile, report.toJson());
                 if (summaryFile == null) {
-                    out.println(summary(report));
+                    out.println(summary);
                 } else {
-                    write(summaryFile, summary(report));
+                    write(summaryFile, summary);
                 }
             }
             return report.recall().zeroUnexplainedFalseNegatives()
+                    && report.recall().zeroMissedDependencyFalseNegatives()
                     ? EXIT_SUCCESS
-                    : EXIT_UNEXPLAINED_FALSE_NEGATIVES;
+                    : EXIT_BLOCKING_FALSE_NEGATIVES;
         } catch (IllegalArgumentException e) {
             err.println("ShadowReportCommand: " + e.getMessage());
             err.println(USAGE);
@@ -276,43 +341,90 @@ public final class ShadowReportCommand {
         return causes;
     }
 
-    private static String summary(ReplayHarness.CorpusReport report) {
+    private static String summary(
+            ReplayHarness.CorpusReport report, String manifestFileSha256) {
         ReplayHarness.RecallSummary recall = report.recall();
         Map<FalseNegativeCategory, Integer> counts = recall.falseNegatives();
-        return String.join(
-                System.lineSeparator(),
-                "shadow replay: " + report.replays()
-                        + (report.replays() == 1 ? " entry" : " entries"),
-                "corpus manifest: " + report.corpusManifestSha256(),
-                String.format(
-                        Locale.ROOT,
-                        "failure events: %d (caught %d, missed %d)",
-                        recall.failureEvents(),
-                        recall.caughtFailureEvents(),
-                        recall.failureEvents() - recall.caughtFailureEvents()),
-                String.format(
-                        Locale.ROOT,
-                        "recall: %.6f (95%% CP lower bound %.6f, rule of three %.6f)",
-                        recall.recallPointEstimate(),
-                        recall.recallLowerBound95(),
-                        recall.ruleOfThreeApproximation()),
-                "flaky excluded: " + recall.flakyExcluded(),
-                String.format(
-                        Locale.ROOT,
-                        "false negatives: flaky=%d infrastructure=%d "
-                                + "missedDependency=%d unexplained=%d",
-                        counts.get(FalseNegativeCategory.FLAKY),
-                        counts.get(FalseNegativeCategory.INFRASTRUCTURE),
-                        counts.get(FalseNegativeCategory.MISSED_DEPENDENCY),
-                        counts.get(FalseNegativeCategory.UNEXPLAINED)),
-                "required failure events for the bound: " + recall.requiredFailureEvents(),
-                "minimum corpus size met: " + recall.minimumCorpusSizeMet(),
-                String.format(
-                        Locale.ROOT,
-                        "bound (>= %.2f): %s",
-                        ReplayHarness.TARGET_RECALL,
-                        recall.boundMet() ? "met" : "not met"),
-                "publication: " + recall.publication());
+        List<String> lines = new ArrayList<>();
+        lines.add("shadow replay: " + report.replays()
+                + (report.replays() == 1 ? " entry" : " entries"));
+        lines.add("corpus manifest (canonical sha256): " + report.corpusManifestSha256());
+        if (manifestFileSha256 != null) {
+            lines.add("corpus manifest file sha256: " + manifestFileSha256);
+        }
+        lines.add(String.format(
+                Locale.ROOT,
+                "failure events: %d (caught %d, missed %d)",
+                recall.failureEvents(),
+                recall.caughtFailureEvents(),
+                recall.failureEvents() - recall.caughtFailureEvents()));
+        lines.add(String.format(
+                Locale.ROOT,
+                "recall: %.6f (95%% CP lower bound %.6f, rule of three %.6f)",
+                recall.recallPointEstimate(),
+                recall.recallLowerBound95(),
+                recall.ruleOfThreeApproximation()));
+        lines.add(String.format(
+                Locale.ROOT,
+                "flaky excluded: %d false negatives, %d true positives",
+                recall.flakyExcluded(),
+                recall.flakyTruePositives()));
+        lines.add(String.format(
+                Locale.ROOT,
+                "false negatives: flaky=%d infrastructure=%d "
+                        + "missedDependency=%d unexplained=%d",
+                counts.get(FalseNegativeCategory.FLAKY),
+                counts.get(FalseNegativeCategory.INFRASTRUCTURE),
+                counts.get(FalseNegativeCategory.MISSED_DEPENDENCY),
+                counts.get(FalseNegativeCategory.UNEXPLAINED)));
+        lines.add("required failure events for the bound: " + recall.requiredFailureEvents());
+        lines.add("minimum corpus size met: " + recall.minimumCorpusSizeMet());
+        lines.add("rerun evidence complete: " + recall.rerunEvidenceComplete());
+        lines.add(String.format(
+                Locale.ROOT,
+                "bound (>= %.2f): %s (statistical)",
+                ReplayHarness.TARGET_RECALL,
+                recall.boundMet() ? "met" : "not met"));
+        lines.add("publication eligible: " + recall.publicationEligible());
+        lines.add("publication: " + recall.publication());
+        return String.join(System.lineSeparator(), lines);
+    }
+
+    /**
+     * Rejects output paths that would destroy an input or each other: the JSON
+     * report and the summary must be different files, and neither may be one
+     * of the inputs.
+     */
+    private static void requireDistinctOutputs(
+            String outFile, String summaryFile, List<String> inputs) {
+        Path out = outFile == null ? null : normalized(outFile);
+        Path summary = summaryFile == null ? null : normalized(summaryFile);
+        if (out != null && summary != null && out.equals(summary)) {
+            throw new IllegalArgumentException("--out and --summary must be different files");
+        }
+        Set<Path> inputPaths = new HashSet<>();
+        for (String input : inputs) {
+            inputPaths.add(normalized(input));
+        }
+        for (Path output : new Path[] {out, summary}) {
+            if (output != null && inputPaths.contains(output)) {
+                throw new IllegalArgumentException(
+                        "output must not overwrite an input file: " + output);
+            }
+        }
+    }
+
+    private static Path normalized(String file) {
+        return Path.of(file).toAbsolutePath().normalize();
+    }
+
+    private static String sha256File(Path path) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(Files.readAllBytes(path)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 
     private static void write(String file, String content) throws IOException {

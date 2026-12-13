@@ -108,7 +108,7 @@ class ShadowReportCommandTest {
         Cli cli = run("--selective", selective.toString(), "--full", full.toString(),
                 "--out", out.toString());
 
-        assertEquals(ShadowReportCommand.EXIT_UNEXPLAINED_FALSE_NEGATIVES, cli.rc(), cli.err());
+        assertEquals(ShadowReportCommand.EXIT_BLOCKING_FALSE_NEGATIVES, cli.rc(), cli.err());
         ReplayHarness.CorpusReport report =
                 ReplayHarness.CorpusReport.fromJson(Files.readString(out));
         assertEquals(
@@ -137,7 +137,26 @@ class ShadowReportCommandTest {
     }
 
     @Test
-    void missedDependencyKeepsTheExitCodeButBlocksTheBound() throws IOException {
+    void flakyTruePositiveIsExcludedAndExitsZero() throws IOException {
+        Path selective = write("selective.json", rows(FAILED_A));
+        Path full = write("full.json", rows(FAILED_A));
+        Path rerun = write("rerun.json", rows(DONE_A));
+        Path out = tmp.resolve("shadow-report.json");
+
+        Cli cli = run("--selective", selective.toString(), "--full", full.toString(),
+                "--rerun", rerun.toString(), "--out", out.toString());
+
+        assertEquals(ShadowReportCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        ReplayHarness.CorpusReport report =
+                ReplayHarness.CorpusReport.fromJson(Files.readString(out));
+        assertEquals(0, report.recall().failureEvents());
+        assertEquals(0, report.recall().caughtFailureEvents());
+        assertEquals(1, report.recall().flakyTruePositives());
+        assertTrue(report.recall().rerunEvidenceComplete());
+    }
+
+    @Test
+    void missedDependencyIsBlocking() throws IOException {
         Path selective = write("selective.json", rows(SKIPPED_A));
         Path full = write("full.json", rows(FAILED_A));
         Path rerun = write("rerun.json", rows(FAILED_A));
@@ -149,9 +168,9 @@ class ShadowReportCommandTest {
                 "--rerun", rerun.toString(), "--causes", causes.toString(),
                 "--out", out.toString());
 
-        // Exit code follows the unexplained rule; the bound additionally
-        // requires zero missed dependencies.
-        assertEquals(ShadowReportCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        // Explained, but still a selection defect: it blocks the exit code
+        // and the published bound.
+        assertEquals(ShadowReportCommand.EXIT_BLOCKING_FALSE_NEGATIVES, cli.rc(), cli.err());
         ReplayHarness.CorpusReport report =
                 ReplayHarness.CorpusReport.fromJson(Files.readString(out));
         assertTrue(report.recall().zeroUnexplainedFalseNegatives());
@@ -252,6 +271,105 @@ class ShadowReportCommandTest {
                 "--out", second.toString());
 
         assertEquals(Files.readString(first), Files.readString(second));
+    }
+
+    @Test
+    void conflictingOutputPathsAreRejected() throws IOException {
+        Path selective = write("selective.json", rows(FAILED_A));
+        Path full = write("full.json", rows(FAILED_A));
+        Path out = tmp.resolve("same.txt");
+
+        Cli same = run("--selective", selective.toString(), "--full", full.toString(),
+                "--out", out.toString(), "--summary", out.toString());
+        assertEquals(ShadowReportCommand.EXIT_INVALID_INPUT, same.rc());
+        assertTrue(same.err().contains("--out and --summary"), same.err());
+
+        Cli overwriteInput = run("--selective", selective.toString(), "--full", full.toString(),
+                "--out", selective.toString());
+        assertEquals(ShadowReportCommand.EXIT_INVALID_INPUT, overwriteInput.rc());
+        assertTrue(overwriteInput.err().contains("must not overwrite an input"),
+                overwriteInput.err());
+        assertEquals(rows(FAILED_A), Files.readString(selective));
+    }
+
+    @Test
+    void aggregatesPublishedReports() throws IOException {
+        Path selectiveA = write("selective-a.json", rows(FAILED_A));
+        Path fullA = write("full-a.json", rows(FAILED_A));
+        Path selectiveB = write("selective-b.json", rows(DONE_B));
+        Path fullB = write("full-b.json", rows(DONE_B, FAILED_A));
+        Path first = tmp.resolve("first.json");
+        Path second = tmp.resolve("second.json");
+        assertEquals(ShadowReportCommand.EXIT_SUCCESS,
+                run("--selective", selectiveA.toString(), "--full", fullA.toString(),
+                        "--commit", "a", "--out", first.toString()).rc());
+        assertEquals(ShadowReportCommand.EXIT_BLOCKING_FALSE_NEGATIVES,
+                run("--selective", selectiveB.toString(), "--full", fullB.toString(),
+                        "--commit", "b", "--out", second.toString()).rc());
+
+        Path merged = tmp.resolve("merged.json");
+        Cli cli = run("--aggregate", first.toString(), "--aggregate", second.toString(),
+                "--out", merged.toString());
+
+        assertEquals(ShadowReportCommand.EXIT_BLOCKING_FALSE_NEGATIVES, cli.rc(), cli.err());
+        ReplayHarness.CorpusReport report =
+                ReplayHarness.CorpusReport.fromJson(Files.readString(merged));
+        assertEquals(2, report.replays());
+        assertEquals(2, report.recall().failureEvents());
+        assertEquals(1, report.recall().caughtFailureEvents());
+        assertEquals(ReplayHarness.NO_MANIFEST, report.corpusManifestSha256());
+
+        Cli mixed = run("--aggregate", first.toString(), "--selective", selectiveA.toString());
+        assertEquals(ShadowReportCommand.EXIT_INVALID_INPUT, mixed.rc());
+    }
+
+    @Test
+    void corpusFloorAndRerunEvidenceGateTheAggregateVerdict() throws IOException {
+        ReplayHarness harness = new ReplayHarness();
+        List<ReplayHarness.ReplayEntry> covered = new java.util.ArrayList<>();
+        List<ReplayHarness.ReplayEntry> uncovered = new java.util.ArrayList<>();
+        CorpusManifest.CorpusEntry[] manifestEntries = new CorpusManifest.CorpusEntry[368];
+        for (int i = 0; i < 368; i++) {
+            TestIdentity identity = new TestIdentity("dspace-api", "org.dspace.T" + i);
+            CorpusManifest.CorpusEntry corpusEntry = entry("c" + i);
+            manifestEntries[i] = corpusEntry;
+            List<TestExecutionResult> failed =
+                    List.of(TestExecutionResult.failed(identity, 1, 10, "boom"));
+            List<TestExecutionResult> rerun =
+                    List.of(TestExecutionResult.failed(identity, 1, 10, "boom"));
+            covered.add(new ReplayHarness.ReplayEntry(corpusEntry, failed, failed, rerun));
+            uncovered.add(new ReplayHarness.ReplayEntry(corpusEntry, failed, failed));
+        }
+        Path coveredFile = write(
+                "covered.json", harness.replayWithoutManifest(covered).toJson());
+        Path uncoveredFile = write(
+                "uncovered.json", harness.replayWithoutManifest(uncovered).toJson());
+        Path manifestFile = tmp.resolve("corpus.json");
+        manifest(manifestEntries).save(manifestFile);
+
+        Path published = tmp.resolve("published.json");
+        Cli met = run("--aggregate", coveredFile.toString(),
+                "--manifest", manifestFile.toString(), "--out", published.toString());
+        assertEquals(ShadowReportCommand.EXIT_SUCCESS, met.rc(), met.err());
+        ReplayHarness.CorpusReport metReport =
+                ReplayHarness.CorpusReport.fromJson(Files.readString(published));
+        assertTrue(metReport.recall().boundMet());
+        assertTrue(metReport.recall().minimumCorpusSizeMet());
+        assertTrue(metReport.recall().rerunEvidenceComplete());
+        assertTrue(metReport.recall().publicationEligible());
+        assertEquals(ReplayHarness.BOUND_MET, metReport.recall().publication());
+
+        Path blocked = tmp.resolve("blocked.json");
+        Cli noRerun = run("--aggregate", uncoveredFile.toString(),
+                "--manifest", manifestFile.toString(), "--out", blocked.toString());
+        assertEquals(ShadowReportCommand.EXIT_SUCCESS, noRerun.rc(), noRerun.err());
+        ReplayHarness.CorpusReport blockedReport =
+                ReplayHarness.CorpusReport.fromJson(Files.readString(blocked));
+        // The statistical bound holds but rerun evidence is missing: no publication.
+        assertTrue(blockedReport.recall().boundMet());
+        assertFalse(blockedReport.recall().rerunEvidenceComplete());
+        assertFalse(blockedReport.recall().publicationEligible());
+        assertEquals(ReplayHarness.BOUND_NOT_MET, blockedReport.recall().publication());
     }
 
     @Test

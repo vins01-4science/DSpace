@@ -2,7 +2,9 @@ package org.dspace.testgraph.scheduler;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -27,14 +29,18 @@ import org.dspace.testgraph.scheduler.ShadowComparison.FalseNegativeCategory;
  * <ul>
  *   <li>{@code n = TP + FN} counted in <em>failure events</em>, not commits:
  *       {@code TP} is a full-suite failure the selective run also failed, and
- *       {@code FN} is every false negative except the flaky ones (the protocol
- *       excludes failures that pass on rerun from recall);</li>
+ *       {@code FN} is every false negative. Protocol §2 excludes <em>every</em>
+ *       failure that passes on rerun, so rerun-passing true positives are
+ *       subtracted from both {@code TP} and {@code n}, and the flaky counts are
+ *       published next to the bound;</li>
  *   <li>the point estimate is {@code TP / n} (1 when there is no failure to
  *       miss), and the published bound is the exact Clopper-Pearson 95% lower
  *       limit from {@link RecallStatistics};</li>
- *   <li>the decision rule of protocol §1 is met only with a lower bound
- *       {@code >= 0.99}, zero unexplained and zero missed-dependency false
- *       negatives.</li>
+ *   <li>the decision rule of protocol §1 ({@code boundMet}) is met only with a
+ *       lower bound {@code >= 0.99}, zero unexplained and zero
+ *       missed-dependency false negatives. Publication additionally requires
+ *       the manifest floor and complete rerun evidence
+ *       ({@code publicationEligible}).</li>
  * </ul>
  *
  * <p><strong>Manifest coverage.</strong> {@link #replay(CorpusManifest, List)}
@@ -150,19 +156,28 @@ public final class ReplayHarness {
     /**
      * Published recall block of a corpus report (protocol §7).
      *
-     * @param failureEvents           independent failure events {@code n = TP + FN}
-     * @param caughtFailureEvents     {@code TP}: failures the selective run also failed
+     * <p>Every derived number is validated against its formula, so a
+     * deserialized report cannot silently disagree with the count it claims:
+     * the point estimate, the Clopper-Pearson lower bound, the rule-of-three
+     * approximation and the required failure events are recomputed here.</p>
+     *
+     * @param failureEvents           independent failure events {@code n = TP + FN},
+     *                                flaky failures excluded
+     * @param caughtFailureEvents     {@code TP}: non-flaky failures the selective run also failed
      * @param recallPointEstimate     {@code TP / n}, 1 when there is no failure event
      * @param recallLowerBound95      exact Clopper-Pearson 95% lower bound
      * @param ruleOfThreeApproximation optimistic {@code 1 - 3 / n}, never a bound
      * @param flakyExcluded           false negatives excluded as flaky (passed on rerun)
+     * @param flakyTruePositives      caught failures excluded as flaky (passed on rerun)
      * @param falseNegatives          false-negative counts per category, all categories
      * @param unexplainedFalseNegatives number of false negatives without a cause
      * @param zeroUnexplainedFalseNegatives true when no false negative is unexplained
      * @param zeroMissedDependencyFalseNegatives true when no graph edge was missed
      * @param requiredFailureEvents   zero-miss events needed for the target bound
      * @param minimumCorpusSizeMet    whether the replayed entries reach the manifest floor
-     * @param boundMet                whether the protocol decision rule is met
+     * @param rerunEvidenceComplete   whether every full-suite failure was rerun
+     * @param boundMet                statistical decision rule (protocol §1)
+     * @param publicationEligible     {@code boundMet} and the corpus floor and rerun evidence
      * @param publication             {@link #BOUND_MET} or {@link #BOUND_NOT_MET}
      */
     public record RecallSummary(
@@ -172,19 +187,26 @@ public final class ReplayHarness {
             double recallLowerBound95,
             double ruleOfThreeApproximation,
             int flakyExcluded,
+            int flakyTruePositives,
             Map<FalseNegativeCategory, Integer> falseNegatives,
             int unexplainedFalseNegatives,
             boolean zeroUnexplainedFalseNegatives,
             boolean zeroMissedDependencyFalseNegatives,
             int requiredFailureEvents,
             boolean minimumCorpusSizeMet,
+            boolean rerunEvidenceComplete,
             boolean boundMet,
+            boolean publicationEligible,
             String publication) {
+
+        /** Tolerance for recomputed values that round-trip through JSON. */
+        private static final double DERIVED_TOLERANCE = 1e-12;
 
         public RecallSummary {
             if (failureEvents < 0
                     || caughtFailureEvents < 0
                     || flakyExcluded < 0
+                    || flakyTruePositives < 0
                     || unexplainedFalseNegatives < 0
                     || requiredFailureEvents < 0) {
                 throw new IllegalArgumentException("counts must be >= 0");
@@ -239,6 +261,24 @@ public final class ReplayHarness {
                 throw new IllegalArgumentException(
                         "failureEvents must equal caught + non-flaky false negatives");
             }
+            double expectedPoint = failureEvents == 0
+                    ? 1.0
+                    : (double) caughtFailureEvents / failureEvents;
+            requireDerived(
+                    recallPointEstimate, expectedPoint, "recallPointEstimate must equal TP / n");
+            requireDerived(
+                    recallLowerBound95,
+                    RecallStatistics.clopperPearsonLowerBound(
+                            caughtFailureEvents, failureEvents),
+                    "recallLowerBound95 must equal the Clopper-Pearson lower bound of TP / n");
+            requireDerived(
+                    ruleOfThreeApproximation,
+                    RecallStatistics.ruleOfThreeApproximation(failureEvents),
+                    "ruleOfThreeApproximation must equal 1 - 3 / n");
+            requireDerived(
+                    requiredFailureEvents,
+                    RecallStatistics.failureEventsForLowerBound(TARGET_RECALL),
+                    "requiredFailureEvents must be the events needed for the target bound");
             boolean met = recallLowerBound95 >= TARGET_RECALL
                     && zeroUnexplainedFalseNegatives
                     && zeroMissedDependencyFalseNegatives;
@@ -246,12 +286,18 @@ public final class ReplayHarness {
                 throw new IllegalArgumentException(
                         "boundMet must follow from the bound and the two zero rules");
             }
+            boolean eligible = boundMet && minimumCorpusSizeMet && rerunEvidenceComplete;
+            if (publicationEligible != eligible) {
+                throw new IllegalArgumentException(
+                        "publicationEligible must follow from boundMet, the corpus floor "
+                                + "and rerun evidence");
+            }
             if (!BOUND_MET.equals(publication) && !BOUND_NOT_MET.equals(publication)) {
                 throw new IllegalArgumentException(
                         "publication must be '" + BOUND_MET + "' or '" + BOUND_NOT_MET + "'");
             }
-            if (boundMet != BOUND_MET.equals(publication)) {
-                throw new IllegalArgumentException("publication must match boundMet");
+            if (publicationEligible != BOUND_MET.equals(publication)) {
+                throw new IllegalArgumentException("publication must match publicationEligible");
             }
             Map<FalseNegativeCategory, Integer> ordered = new LinkedHashMap<>();
             for (FalseNegativeCategory category : FalseNegativeCategory.values()) {
@@ -259,12 +305,34 @@ public final class ReplayHarness {
             }
             falseNegatives = Collections.unmodifiableMap(ordered);
         }
+
+        private static void requireDerived(double actual, double expected, String message) {
+            if (!Double.isFinite(actual) || Math.abs(actual - expected) > DERIVED_TOLERANCE) {
+                throw new IllegalArgumentException(
+                        message + " (expected " + expected + ", got " + actual + ")");
+            }
+        }
     }
 
     /**
      * Deterministic corpus validation report.
      *
-     * @param corpusManifestSha256 SHA-256 of the canonical manifest, or {@link #NO_MANIFEST}
+     * <p>The recall block is serialized flat next to the corpus fields, in the
+     * shape of protocol §7. {@code corpusManifestSha256} is the SHA-256 of the
+     * <em>canonical</em> manifest document ({@link CorpusManifest#toJson()}),
+     * not of the manifest file bytes: the hash is formatting-independent so
+     * anybody can recompute it from the parsed manifest, while a file hash
+     * would change with whitespace. The CLI summary prints the file hash too
+     * when a manifest file was read, so the two can be cross-checked.</p>
+     *
+     * <p>The per-replay {@link MetricsReport} block of protocol §6 is not
+     * assembled here: the CLI has no {@code totalTests} universe input (the
+     * protocol requires it to be passed explicitly, never inferred), and
+     * protocol §7 itself marks that integration as future work. This report
+     * carries the pre-registered validation block and the per-entry comparison
+     * evidence instead.</p>
+     *
+     * @param corpusManifestSha256 canonical manifest hash, or {@link #NO_MANIFEST}
      * @param replays              number of replayed entries aggregated here
      * @param recall               the published recall block
      * @param entries              per-entry outcomes, in manifest order
@@ -278,6 +346,12 @@ public final class ReplayHarness {
         public CorpusReport {
             if (corpusManifestSha256 == null || corpusManifestSha256.isBlank()) {
                 throw new IllegalArgumentException("corpusManifestSha256 must not be blank");
+            }
+            if (!NO_MANIFEST.equals(corpusManifestSha256)
+                    && !corpusManifestSha256.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException(
+                        "corpusManifestSha256 must be '" + NO_MANIFEST
+                                + "' or 64 lowercase hex characters");
             }
             if (recall == null) {
                 throw new IllegalArgumentException("recall must not be null");
@@ -297,17 +371,30 @@ public final class ReplayHarness {
             }
         }
 
-        /** Serializes this report to compact JSON. */
+        /**
+         * Serializes this report to compact JSON, with the recall block flat
+         * next to the corpus fields (protocol §7).
+         */
         public String toJson() {
             try {
-                return JSON.writeValueAsString(this);
+                ObjectNode root = JSON.valueToTree(this);
+                ObjectNode recall = (ObjectNode) root.remove("recall");
+                ObjectNode flat = JSON.createObjectNode();
+                flat.set("corpusManifestSha256", root.get("corpusManifestSha256"));
+                flat.set("replays", root.get("replays"));
+                recall.fields().forEachRemaining(
+                        field -> flat.set(field.getKey(), field.getValue()));
+                flat.set("entries", root.get("entries"));
+                return JSON.writeValueAsString(flat);
             } catch (JsonProcessingException e) {
                 throw new IllegalStateException("Failed to serialize CorpusReport", e);
             }
         }
 
         /**
-         * Deserializes and validates a report.
+         * Deserializes and validates a report. Both the flat protocol shape
+         * and the nested Java shape are accepted; every recall field is
+         * revalidated against its formula.
          *
          * @param json the JSON document
          * @return the validated report
@@ -319,7 +406,24 @@ public final class ReplayHarness {
                 throw new IllegalArgumentException("CorpusReport JSON must not be blank");
             }
             try {
-                CorpusReport report = JSON.readValue(json, CorpusReport.class);
+                JsonNode parsed = JSON.readTree(json);
+                if (!(parsed instanceof ObjectNode root)) {
+                    throw new IllegalArgumentException("CorpusReport JSON must be an object");
+                }
+                if (!root.has("recall")) {
+                    ObjectNode recall = JSON.createObjectNode();
+                    List<String> names = new ArrayList<>();
+                    root.fieldNames().forEachRemaining(names::add);
+                    for (String name : names) {
+                        if (!name.equals("corpusManifestSha256")
+                                && !name.equals("replays")
+                                && !name.equals("entries")) {
+                            recall.set(name, root.remove(name));
+                        }
+                    }
+                    root.set("recall", recall);
+                }
+                CorpusReport report = JSON.treeToValue(root, CorpusReport.class);
                 if (report == null) {
                     throw new IllegalArgumentException("CorpusReport JSON must not be null");
                 }
@@ -355,7 +459,7 @@ public final class ReplayHarness {
      *                                  do not cover the manifest exactly
      */
     public CorpusReport replay(CorpusManifest manifest, List<ReplayEntry> entries) {
-        return aggregate(manifest, orderedEntries(manifest, entries, true));
+        return aggregateEntries(manifest, orderedEntries(manifest, entries, true));
     }
 
     /**
@@ -368,7 +472,7 @@ public final class ReplayHarness {
      *                                  not in the manifest or is repeated
      */
     public CorpusReport replayPartial(CorpusManifest manifest, List<ReplayEntry> entries) {
-        return aggregate(manifest, orderedEntries(manifest, entries, false));
+        return aggregateEntries(manifest, orderedEntries(manifest, entries, false));
     }
 
     /**
@@ -438,7 +542,7 @@ public final class ReplayHarness {
         }
     }
 
-    private CorpusReport aggregate(CorpusManifest manifest, List<ReplayEntry> ordered) {
+    private CorpusReport aggregateEntries(CorpusManifest manifest, List<ReplayEntry> ordered) {
         List<EntryOutcome> outcomes = new ArrayList<>();
         for (ReplayEntry entry : ordered) {
             outcomes.add(compare(entry));
@@ -447,15 +551,93 @@ public final class ReplayHarness {
                 ordered.size() >= manifest.minimumCorpusSize());
     }
 
+    /**
+     * Aggregates previously published reports without a registered corpus: the
+     * manifest hash is the {@link #NO_MANIFEST} sentinel and the minimum corpus
+     * size is never met.
+     *
+     * <p>Entries are the source of truth: the recall block is recomputed from
+     * them instead of being copied from the inputs, so an aggregate cannot
+     * inherit a stale bound. A commit replayed twice is rejected.</p>
+     *
+     * @param reports published per-entry corpus reports
+     * @return the aggregated corpus report
+     * @throws IllegalArgumentException when the list is null or empty, a report
+     *                                  is null, or a commit is repeated
+     */
+    public CorpusReport aggregate(List<CorpusReport> reports) {
+        return report(NO_MANIFEST, mergeOutcomes(reports), false);
+    }
+
+    /**
+     * Aggregates previously published reports under a manifest: the manifest
+     * hash is recomputed and the floor applies to the aggregated replays.
+     *
+     * @param manifest the pre-registered corpus manifest
+     * @param reports  published per-entry corpus reports, a subset of the manifest
+     * @return the aggregated corpus report, in manifest order
+     * @throws IllegalArgumentException when an argument is null, a commit is
+     *                                  repeated or an entry is not in the manifest
+     */
+    public CorpusReport aggregate(CorpusManifest manifest, List<CorpusReport> reports) {
+        if (manifest == null) {
+            throw new IllegalArgumentException("manifest must not be null");
+        }
+        Map<String, EntryOutcome> byCommit = new LinkedHashMap<>();
+        for (EntryOutcome outcome : mergeOutcomes(reports)) {
+            byCommit.put(outcome.corpusEntry().commit(), outcome);
+        }
+        List<EntryOutcome> ordered = new ArrayList<>();
+        for (CorpusManifest.CorpusEntry manifestEntry : manifest.entries()) {
+            EntryOutcome outcome = byCommit.remove(manifestEntry.commit());
+            if (outcome != null) {
+                ordered.add(outcome);
+            }
+        }
+        if (!byCommit.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "replay commit is not in the corpus manifest: "
+                            + byCommit.keySet().iterator().next());
+        }
+        return report(sha256Hex(manifest.toJson()), ordered,
+                ordered.size() >= manifest.minimumCorpusSize());
+    }
+
+    private static List<EntryOutcome> mergeOutcomes(List<CorpusReport> reports) {
+        if (reports == null || reports.isEmpty()) {
+            throw new IllegalArgumentException("reports must not be null or empty");
+        }
+        Map<String, EntryOutcome> byCommit = new LinkedHashMap<>();
+        for (CorpusReport report : reports) {
+            if (report == null) {
+                throw new IllegalArgumentException("reports must not contain null elements");
+            }
+            for (EntryOutcome outcome : report.entries()) {
+                String commit = outcome.corpusEntry().commit();
+                if (byCommit.putIfAbsent(commit, outcome) != null) {
+                    throw new IllegalArgumentException("duplicate replay for commit " + commit);
+                }
+            }
+        }
+        return new ArrayList<>(byCommit.values());
+    }
+
     private static CorpusReport report(
             String manifestHash, List<EntryOutcome> outcomes, boolean minimumCorpusSizeMet) {
         int caught = 0;
+        int flakyTruePositives = 0;
+        int rerunCovered = 0;
+        int fullFailures = 0;
         Map<FalseNegativeCategory, Integer> counts = new EnumMap<>(FalseNegativeCategory.class);
         for (FalseNegativeCategory category : FalseNegativeCategory.values()) {
             counts.put(category, 0);
         }
         for (EntryOutcome outcome : outcomes) {
-            caught += outcome.comparison().confirmedFailures();
+            ShadowComparison.Report comparison = outcome.comparison();
+            caught += comparison.recallConfirmedFailures();
+            flakyTruePositives += comparison.flakyConfirmedFailures();
+            rerunCovered += comparison.rerunCoveredFailures();
+            fullFailures += comparison.fullSuiteFailures();
             for (FalseNegativeCategory category : FalseNegativeCategory.values()) {
                 counts.merge(category, (int) outcome.count(category), Integer::sum);
             }
@@ -468,6 +650,9 @@ public final class ReplayHarness {
         boolean zeroUnexplained = counts.get(FalseNegativeCategory.UNEXPLAINED) == 0;
         boolean zeroMissed = counts.get(FalseNegativeCategory.MISSED_DEPENDENCY) == 0;
         boolean boundMet = lowerBound >= TARGET_RECALL && zeroUnexplained && zeroMissed;
+        boolean rerunEvidenceComplete = rerunCovered == fullFailures;
+        boolean publicationEligible =
+                boundMet && minimumCorpusSizeMet && rerunEvidenceComplete;
         Map<FalseNegativeCategory, Integer> orderedCounts = new LinkedHashMap<>();
         for (FalseNegativeCategory category : FalseNegativeCategory.values()) {
             orderedCounts.put(category, counts.get(category));
@@ -479,14 +664,17 @@ public final class ReplayHarness {
                 lowerBound,
                 RecallStatistics.ruleOfThreeApproximation(failureEvents),
                 flaky,
+                flakyTruePositives,
                 orderedCounts,
                 counts.get(FalseNegativeCategory.UNEXPLAINED),
                 zeroUnexplained,
                 zeroMissed,
                 RecallStatistics.failureEventsForLowerBound(TARGET_RECALL),
                 minimumCorpusSizeMet,
+                rerunEvidenceComplete,
                 boundMet,
-                boundMet ? BOUND_MET : BOUND_NOT_MET);
+                publicationEligible,
+                publicationEligible ? BOUND_MET : BOUND_NOT_MET);
         return new CorpusReport(manifestHash, outcomes.size(), summary, outcomes);
     }
 

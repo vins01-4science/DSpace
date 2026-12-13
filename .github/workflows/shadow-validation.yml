@@ -6,16 +6,30 @@
 # here can never block a pull request.
 #
 # Gating (decision body below):
-#   * the `shadow` label forces a run;
+#   * the `shadow` label forces a run (manual override of the budget);
 #   * the SHADOW_VALIDATION repository variable forces a run;
 #   * otherwise a deterministic sample runs: PR number % 100 < 10.
-# The sample rate is 10%, the pre-registered rate of the validation protocol
-# (section 8). The sample is systematic and closed: a rerun replays the same
-# PRs, and the rate is never widened to catch up.
+# Why not the protocol §3.2 systematic sample over (mergedAt, pr) here: an open
+# pull request has no mergedAt yet, so the merged-PR rank the protocol samples
+# cannot be reproduced before merge. The registered corpus replay is the
+# systematic sample (the manifest records it); live PR runs use the stable
+# PR-number stride as their documented stand-in, at the same 10% rate.
+#
+# Budget and concurrency (protocol §8): the `decide` job counts the runs
+# already started this month and the decision body defers sampled runs once the
+# 20-runs/month cap is reached; the workflow-level concurrency group serializes
+# runs so two jobs cannot both see the last free slot. A run over the cap waits
+# for the next month: the sample is never widened to catch up.
 #
 # The full reference suite runs in this job with an explicit 360-minute
-# timeout; the selective plan/results come from the latest Test Affected (PR)
-# run of the same PR head. The report is published as an artifact.
+# timeout, fail-at-end so a test failure does not truncate the reactor, and its
+# reactor outcome is recorded. The bound is published only when the reference
+# is complete (every reactor module ran, every module with test sources
+# produced reports, no report is truncated); a truncated reference could only
+# overstate recall. The selective plan/results come from the latest Test
+# Affected (PR) run of the same PR head. The report is published as an
+# artifact, and the run is marked not-measured (still non-blocking) when there
+# is nothing to replay.
 name: Shadow Validation (PR)
 
 on:
@@ -24,7 +38,15 @@ on:
 
 permissions:
   contents: read   # checkout
-  actions: read    # download the selective plan/results artifacts
+  actions: read    # download the selective plan/results artifacts, count runs
+  pull-requests: read
+
+# One shadow run at a time: the monthly budget is counted before a run starts,
+# so concurrent runs could all see the same count. Queued runs wait
+# (cancel-in-progress: false); they are never widened to catch up.
+concurrency:
+  group: shadow-validation-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
   decide:
@@ -35,6 +57,23 @@ jobs:
     outputs:
       run: ${{ steps.decision.outputs.run }}
     steps:
+      - name: Count shadow runs this month
+        id: budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          MONTH_START="$(date -u +%Y-%m-01)"
+          COUNT="$(gh run list --repo "$GITHUB_REPOSITORY" \
+            --workflow shadow-validation.yml --created ">=$MONTH_START" \
+            --limit 100 --json databaseId \
+            --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID:-0})] | length" \
+            2>/dev/null || true)"
+          case "$COUNT" in
+            ''|*[!0-9]*) COUNT=0 ;;
+          esac
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+          echo "Shadow runs this month before this one: $COUNT"
+
       - name: Decide whether to replay this PR
         id: decision
         env:
@@ -42,6 +81,8 @@ jobs:
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           SAMPLE_RATE: '10'
           FORCE_SHADOW: ${{ vars.SHADOW_VALIDATION || 'false' }}
+          SHADOW_MONTHLY_CAP: '20'
+          SHADOW_RUNS_THIS_MONTH: ${{ steps.budget.outputs.count }}
         run: |
           # >>> SHADOW: decision body
           LABELED=false
@@ -55,6 +96,23 @@ jobs:
           SAMPLED=false
           if [ $((NUMBER % 100)) -lt "$SAMPLE_RATE" ]; then
             SAMPLED=true
+          fi
+          CAP="${SHADOW_MONTHLY_CAP:-20}"
+          USED="${SHADOW_RUNS_THIS_MONTH:-0}"
+          case "$CAP" in
+            ''|*[!0-9]*) CAP=20 ;;
+          esac
+          case "$USED" in
+            ''|*[!0-9]*) USED=0 ;;
+          esac
+          if [ "$USED" -ge "$CAP" ] && [ "$LABELED" != "true" ]; then
+            # Budget exhausted: sampled and forced runs wait for next month.
+            # The explicit `shadow` label stays a manual override.
+            if [ "$SAMPLED" = "true" ] || [ "$FORCE_SHADOW" = "true" ]; then
+              echo "shadow monthly cap reached ($USED/$CAP): run deferred" >&2
+            fi
+            SAMPLED=false
+            FORCE_SHADOW=false
           fi
           if [ "$LABELED" = "true" ] || [ "$FORCE_SHADOW" = "true" ] \
              || [ "$SAMPLED" = "true" ]; then
@@ -87,8 +145,8 @@ jobs:
           cache: 'maven'
 
       # Best effort: when the PR has no execution-results artifact (plan flag
-      # off, no Test Affected run, artifact expired) the replay is skipped and
-      # nothing else runs.
+      # off, no Test Affected run, artifact expired) the replay is not measured.
+      # A later step marks that outcome explicitly instead of a silent green.
       - name: Download selective plan and results
         id: selective
         continue-on-error: true
@@ -97,7 +155,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
-          mkdir -p target/test-graph/selective
+          # >>> SHADOW: selective download
+          mkdir -p target/test-graph/selective target/test-graph/shadow
           RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" \
             --workflow test-affected.yml --branch "$HEAD_REF" --limit 20 \
             --json databaseId,headSha \
@@ -113,84 +172,99 @@ jobs:
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "No selective execution results for this PR: shadow replay skipped."
+            echo "No selective execution results for this PR: shadow replay not measured."
+            printf 'NOT MEASURED: no execution-results artifact for this head.\n%s\n' \
+              'The plan executor is behind TEST_GRAPH_PLAN, or the Test Affected run is missing.' \
+              > target/test-graph/shadow/shadow-summary.txt
           fi
+          # <<< SHADOW: selective download
 
       # The ground truth: the same full-reactor invocation the PR gate runs, so
-      # selective and reference results are comparable. A failure here is
-      # expected (it is the signal) and never stops the report.
+      # selective and reference results are comparable. -fae keeps the reactor
+      # going after a test failure: a truncated reactor is not a reference.
+      # A failure here is expected (it is the signal) and never stops the report.
       - name: Run full reference suite
         if: steps.selective.outputs.available == 'true'
         timeout-minutes: 360
         continue-on-error: true
         run: |
-          mvn -B -V install -P-assembly \
+          SHADOW_DIR=target/test-graph/shadow
+          mkdir -p "$SHADOW_DIR"
+          set -o pipefail
+          rc=0
+          mvn -B -V -fae install -P-assembly \
             -DskipUnitTests=false -DskipIntegrationTests=false \
-            -DfailIfNoTests=false
+            -DfailIfNoTests=false 2>&1 | tee "$SHADOW_DIR/maven-full.log" || rc=$?
+          echo "$rc" > "$SHADOW_DIR/maven-full.exit"
+          exit "$rc"
 
       # Normalizes Surefire/Failsafe XML into the ExecuteCommand results
-      # schema, so the full reference is consumed exactly like the selective
-      # artifact. Best effort: a truncated reactor still yields the reports
-      # that did run.
+      # schema and records the reactor outcome. The status document gates the
+      # report: a module that never ran leaves the reference incomplete.
       - name: Record full reference results
         if: steps.selective.outputs.available == 'true'
         continue-on-error: true
         run: |
-          mkdir -p target/test-graph/shadow
-          python3 - <<'PY'
-          import glob, json, xml.etree.ElementTree as ET
+          SHADOW_DIR=target/test-graph/shadow
+          ARGS=(--root . --out "$SHADOW_DIR/full-results.json"
+                --status "$SHADOW_DIR/reference-status.json"
+                --maven-log "$SHADOW_DIR/maven-full.log")
+          if [ -f "$SHADOW_DIR/maven-full.exit" ]; then
+            ARGS+=(--maven-exit "$(cat "$SHADOW_DIR/maven-full.exit")")
+          fi
+          python3 tools/test-graph/shadow-reference.py "${ARGS[@]}"
 
-          RANK = {"DONE": 0, "SKIPPED": 1, "FAILED": 2}
-          states, messages, durations = {}, {}, {}
-          paths = (glob.glob("**/target/surefire-reports/TEST-*.xml", recursive=True)
-                   + glob.glob("**/target/failsafe-reports/TEST-*.xml", recursive=True))
-          for path in sorted(paths):
-              module = path.split("/target/")[0]
-              try:
-                  root = ET.parse(path).getroot()
-              except ET.ParseError:
-                  continue
-              for case in root.iter("testcase"):
-                  cls = case.get("classname") or root.get("name")
-                  if not cls:
-                      continue
-                  key = (module, cls)
-                  failure = case.find("failure")
-                  error = case.find("error")
-                  skipped = case.find("skipped") is not None
-                  state = "FAILED" if failure is not None or error is not None else (
-                      "SKIPPED" if skipped else "DONE")
-                  if RANK[state] > RANK[states.get(key, "DONE")]:
-                      states[key] = state
-                  if failure is not None or error is not None:
-                      node = failure if failure is not None else error
-                      text = (node.get("message") or node.text or "failed").strip()
-                      messages[key] = text.splitlines()[0][:300] or "failed"
-                  try:
-                      durations[key] = durations.get(key, 0) \
-                          + int(float(case.get("time") or 0) * 1000)
-                  except ValueError:
-                      pass
-          rows = [{"module": module, "testClass": cls,
-                   "state": states[(module, cls)],
-                   "exitCode": 1 if states[(module, cls)] == "FAILED" else 0,
-                   "durationMs": durations.get((module, cls), 0),
-                   "failureMessage": messages.get((module, cls))
-                       if states[(module, cls)] == "FAILED" else None}
-                  for module, cls in sorted(states)]
-          with open("target/test-graph/shadow/full-results.json", "w") as out:
-              json.dump(rows, out, indent=2)
-          print(f"{len(rows)} full-reference result rows")
+      # Protocol §2: every failure is rerun; the first pass classifies it as
+      # flaky. One rerun is enough for that rule. The reference reports are
+      # deleted first so the rerun rows cannot be confused with the reference.
+      - name: Rerun failures once for flaky evidence
+        if: steps.selective.outputs.available == 'true'
+        timeout-minutes: 360
+        continue-on-error: true
+        run: |
+          SHADOW_DIR=target/test-graph/shadow
+          FAILED="$(python3 - "$SHADOW_DIR/full-results.json" <<'PY'
+          import json, sys
+          rows = json.load(open(sys.argv[1]))
+          print(",".join(sorted({r["testClass"] for r in rows if r["state"] == "FAILED"})))
           PY
+          )"
+          if [ -z "$FAILED" ]; then
+            printf '[]\n' > "$SHADOW_DIR/rerun-results.json"
+            exit 0
+          fi
+          find . -type d \( -name surefire-reports -o -name failsafe-reports \) \
+            -prune -exec rm -rf {} +
+          mvn -B -V -fae -P-assembly \
+            -DskipUnitTests=false -DskipIntegrationTests=false \
+            -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false \
+            -Dtest="$FAILED" -Dit.test="$FAILED" verify \
+            > "$SHADOW_DIR/maven-rerun.log" 2>&1 || true
+          python3 tools/test-graph/shadow-reference.py --root . \
+            --out "$SHADOW_DIR/rerun-results.json" \
+            --status "$SHADOW_DIR/rerun-status.json" \
+            --maven-log "$SHADOW_DIR/maven-rerun.log"
 
-      # Rerun evidence is optional: when a rerun-results.json file exists it is
-      # passed to the report, otherwise flaky failures stay in the bound. The
-      # exit code is surfaced in the log and the summary, never as a PR block.
+      # The exit code is surfaced in the log and the summary, never as a PR
+      # block. A published bound requires a complete reference.
       - name: Shadow report
         if: steps.selective.outputs.available == 'true'
         continue-on-error: true
         run: |
           SHADOW_DIR=target/test-graph/shadow
+          COMPLETE=false
+          if [ -f "$SHADOW_DIR/reference-status.json" ]; then
+            COMPLETE="$(python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1])).get("complete", False)).lower())' \
+              "$SHADOW_DIR/reference-status.json" 2>/dev/null || echo false)"
+          fi
+          if [ "$COMPLETE" != "true" ]; then
+            {
+              echo "Shadow replay inconclusive: the full reference is incomplete."
+              echo "The 99% bound is not published: a truncated reference can only overstate recall."
+              cat "$SHADOW_DIR/reference-status.json" 2>/dev/null || true
+            } | tee -a "$SHADOW_DIR/shadow-summary.txt"
+            exit 1
+          fi
           mvn -B -q -f tools/test-graph/pom.xml -Dmaven.test.skip=true package
           mvn -B -q -f tools/test-graph/pom.xml dependency:build-classpath \
             -Dmdep.includeScope=runtime \
@@ -199,18 +273,29 @@ jobs:
           if [ -f "$SHADOW_DIR/rerun-results.json" ]; then
             RERUN_ARGS=(--rerun "$SHADOW_DIR/rerun-results.json")
           fi
+          MANIFEST_ARGS=()
+          if [ -f tools/test-graph/corpus-manifest.json ]; then
+            MANIFEST_ARGS=(--manifest tools/test-graph/corpus-manifest.json)
+          fi
           rc=0
           java -cp "tools/test-graph/target/classes:$(cat "$SHADOW_DIR/classpath.txt")" \
             org.dspace.testgraph.scheduler.ShadowReportCommand \
             --selective target/test-graph/selective/execution-results.json \
             --full "$SHADOW_DIR/full-results.json" \
             --commit "${{ github.event.pull_request.head.sha }}" \
-            "${RERUN_ARGS[@]}" \
+            "${RERUN_ARGS[@]}" "${MANIFEST_ARGS[@]}" \
             --out "$SHADOW_DIR/shadow-report.json" \
             --summary "$SHADOW_DIR/shadow-summary.txt" || rc=$?
           cat "$SHADOW_DIR/shadow-summary.txt" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
-          echo "ShadowReportCommand exit code: $rc (1 = unexplained false negatives)"
+          echo "ShadowReportCommand exit code: $rc (1 = blocking false negatives)"
           exit "$rc"
+
+      # No artifact means no measurement: mark the run instead of a green no-op.
+      - name: Mark the run as not measured
+        if: steps.selective.outputs.available != 'true'
+        run: |
+          echo "::warning::Shadow replay not measured: no selective execution-results artifact (TEST_GRAPH_PLAN off or Test Affected run missing)."
+          exit 1
 
       - name: Upload shadow report
         if: always()
@@ -221,6 +306,11 @@ jobs:
           path: |
             target/test-graph/shadow/shadow-report.json
             target/test-graph/shadow/shadow-summary.txt
+            target/test-graph/shadow/full-results.json
+            target/test-graph/shadow/reference-status.json
+            target/test-graph/shadow/rerun-results.json
+            target/test-graph/shadow/maven-full.log
+            target/test-graph/selective/execution-results.json
             target/test-graph/selective/execution-plan.json
           if-no-files-found: warn
           retention-days: 14
