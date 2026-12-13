@@ -35,6 +35,18 @@ import java.util.concurrent.locks.ReentrantLock;
  * {@link #submit} stays non-blocking with respect to the drain and can feed
  * late waves from another thread while a group runs.</p>
  *
+ * <p><strong>M4 decision:</strong> the drain lock is deliberately kept instead
+ * of being replaced by {@link WorkerPool}. The scheduler's contract is one
+ * {@code (module, test type)} group at a time (pinned by
+ * {@code concurrentDrainsAreSerializedToASingleGroupAtATime}), and its
+ * interrupt handling relies on that: the interrupted group is recorded as
+ * FAILED and later groups stay PENDING and resumable. A pool with separate unit
+ * and integration capacities would run such groups concurrently and change
+ * both behaviors. Parallel and resource-aware execution is therefore
+ * integrated one level below, in the {@link WaveExecutor} pool overloads;
+ * remaining work is wiring a plan consumer and identifying shared IT
+ * resources.</p>
+ *
  * <p>All observations are kept, so {@link #failures()} exposes every failure at
  * the end. An interrupt stops dispatching further groups (the current group is
  * recorded as FAILED and later groups stay PENDING for a later drain).</p>

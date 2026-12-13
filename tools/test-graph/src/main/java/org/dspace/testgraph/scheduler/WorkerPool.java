@@ -30,7 +30,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * capacity normally stays at one: integration tests share the DSpace test
  * database). This stream implements each capacity as a dedicated executor, so
  * the sum of the two capacities must fit in the configured worker limit; a
- * group whose type has zero capacity is rejected at submission time.</p>
+ * group whose type has zero capacity is rejected at submission time.
+ * {@link WaveExecutor} validates a whole wave against these capacities before
+ * submitting anything, so a partially executed wave is never discarded.</p>
  *
  * <p>A test identity is executed at most once per pool instance: submissions
  * are deduplicated atomically by {@link TestIdentity}, also under concurrent

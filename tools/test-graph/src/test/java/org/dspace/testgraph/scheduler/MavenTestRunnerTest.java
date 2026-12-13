@@ -15,6 +15,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -499,7 +500,7 @@ class MavenTestRunnerTest {
     }
 
     @Test
-    void testClassThatEscapesTheReportDirectoryIsRejected() throws Exception {
+    void testClassWithPathSeparatorsIsRejectedAsInvalidName() throws Exception {
         Path secret = root.resolve("secret").resolve("pass.xml");
         Files.createDirectories(secret.getParent());
         Files.writeString(secret, PASSING.formatted("x", "x", "x"));
@@ -511,5 +512,46 @@ class MavenTestRunnerTest {
 
         assertEquals(ExecutionState.FAILED, results.get(0).state());
         assertTrue(results.get(0).failureMessage().contains("invalid test class"));
+    }
+
+    @Test
+    void symlinkedReportPointingOutsideTheReportDirectoryIsRejected() throws Exception {
+        Path outside = root.resolve("outside");
+        Files.createDirectories(outside);
+        Path outsideReport = outside.resolve("TEST-" + A.testClass() + ".xml");
+        Files.writeString(
+                outsideReport, PASSING.formatted(A.testClass(), A.testClass(), A.testClass()));
+        Path directory = root.resolve(MODULE).resolve("target").resolve("surefire-reports");
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            Files.createDirectories(directory);
+            Files.createSymbolicLink(
+                    directory.resolve("TEST-" + A.testClass() + ".xml"), outsideReport);
+            return 0;
+        });
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
+
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
+        assertTrue(results.get(0).failureMessage().contains("escapes"),
+                results.get(0).failureMessage());
+    }
+
+    @Test
+    void resultsCarryTheMeasuredMavenDuration() throws Exception {
+        MavenTestRunner runner = new MavenTestRunner(root, command -> {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(15);
+            while (System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            writeReport(root, TestType.UNIT, A.testClass(), PASSING);
+            return 0;
+        });
+
+        List<TestExecutionResult> results = runner.run(task(TestType.UNIT, A));
+
+        assertEquals(ExecutionState.DONE, results.get(0).state());
+        assertTrue(results.get(0).durationMs() >= 15,
+                "the Maven process duration must be recorded, got "
+                        + results.get(0).durationMs());
     }
 }
