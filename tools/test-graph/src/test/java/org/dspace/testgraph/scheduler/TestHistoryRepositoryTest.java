@@ -319,6 +319,23 @@ class TestHistoryRepositoryTest {
     }
 
     @Test
+    void servesTheHistorySourceContractByIdentity() throws Exception {
+        try (TestHistoryRepository repository = new TestHistoryRepository(tempDir.resolve("history.db"))) {
+            repository.save(passed("e1", 100L, T0));
+            TestIdentity identity = new TestIdentity(MODULE, TEST_CLASS);
+
+            assertEquals(repository.history(MODULE, TEST_CLASS), repository.history(identity));
+            assertEquals(repository.executions(MODULE, TEST_CLASS), repository.executions(identity));
+
+            TestHistorySource source = repository;
+            assertEquals(repository.history(identity), source.history(identity));
+            assertEquals(repository.executions(identity), source.executions(identity));
+            assertEquals(Optional.empty(), source.history(new TestIdentity(MODULE, "unknown")));
+            assertEquals(List.of(), source.executions(new TestIdentity(MODULE, "unknown")));
+        }
+    }
+
+    @Test
     void historyIsOneConsistentSnapshotWhenAWriterCommitsMidRead() throws Exception {
         String database = tempDir.resolve("history.db").toAbsolutePath().toString();
         try (TestHistoryRepository repository = new TestHistoryRepository(Path.of(database))) {

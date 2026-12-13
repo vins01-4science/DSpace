@@ -378,4 +378,109 @@ class SpeculativeSchedulerTest {
         assertEquals(1, resumed.size());
         assertEquals(ExecutionState.DONE, stateOf(scheduler, "org.dspace.b.BIT"));
     }
+
+    @Test
+    void historicalEnrichmentOrdersPendingGroupsByPriority() {
+        FakeTestHistorySource history = new FakeTestHistorySource()
+                .withHistory("dspace-api", "org.dspace.a.SlowCleanTest",
+                        4, 0, 5000.0, ExecutionState.DONE)
+                .withHistory("dspace-server-webapp", "org.dspace.b.FastFailingTest",
+                        4, 4, 1000.0, ExecutionState.FAILED);
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(
+                new CandidateMerger(),
+                new WaveExecutor(runner),
+                new RiskEnrichmentStage(history));
+
+        scheduler.submitAndDrain(wave(1,
+                candidate("dspace-api", "org.dspace.a.SlowCleanTest", TestType.UNIT),
+                candidate("dspace-server-webapp", "org.dspace.b.FastFailingTest", TestType.UNIT)));
+
+        assertEquals(
+                List.of("org.dspace.b.FastFailingTest", "org.dspace.a.SlowCleanTest"),
+                runner.executedTestClasses(),
+                "the faster, riskier test must run before the slow clean one");
+        assertEquals(2, scheduler.enrichments().size());
+    }
+
+    @Test
+    void flakyTestIsDeprioritizedButStillExecutedAndReported() {
+        FakeTestHistorySource history = new FakeTestHistorySource()
+                .withHistory("dspace-api", "org.dspace.a.FlakyTest",
+                        4, 2, 100.0, ExecutionState.DONE)
+                .withExecutions("dspace-api", "org.dspace.a.FlakyTest",
+                        ExecutionState.DONE, ExecutionState.FAILED,
+                        ExecutionState.DONE, ExecutionState.FAILED)
+                .withHistory("dspace-server-webapp", "org.dspace.b.StableTest",
+                        4, 0, 5000.0, ExecutionState.DONE);
+        FakeTestRunner runner = new FakeTestRunner();
+        runner.behavior = task -> task.identities().stream()
+                .map(identity -> identity.testClass().endsWith("FlakyTest")
+                        ? TestExecutionResult.failed(identity, 1, 10L, "flaky boom")
+                        : TestExecutionResult.done(identity, 10L))
+                .toList();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(
+                new CandidateMerger(),
+                new WaveExecutor(runner),
+                new RiskEnrichmentStage(history));
+
+        scheduler.submitAndDrain(wave(1,
+                candidate("dspace-api", "org.dspace.a.FlakyTest", TestType.UNIT),
+                candidate("dspace-server-webapp", "org.dspace.b.StableTest", TestType.UNIT)));
+
+        assertEquals(
+                List.of("org.dspace.b.StableTest", "org.dspace.a.FlakyTest"),
+                runner.executedTestClasses(),
+                "a flaky test is deprioritized, not silently skipped");
+        assertEquals(2, scheduler.completedIdentities().size());
+        assertEquals(1, scheduler.failures().size());
+        assertEquals(1, scheduler.flakyFailures().size(),
+                "a flaky failure stays a failure but is attributed, not silent");
+        assertEquals(1, scheduler.flakyTests().size());
+        RiskEnrichmentStage.Enrichment flaky = scheduler.flakyTests().get(0);
+        assertEquals("org.dspace.a.FlakyTest", flaky.identity().testClass());
+        assertTrue(flaky.flakyReasons().stream()
+                .anyMatch(reason -> reason.contains("alternating")));
+    }
+
+    @Test
+    void emptyHistoryKeepsDeterministicIdentityOrder() {
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(
+                new CandidateMerger(),
+                new WaveExecutor(runner),
+                new RiskEnrichmentStage(TestHistorySource.empty()));
+
+        scheduler.submitAndDrain(wave(1,
+                candidate("dspace-server-webapp", "org.dspace.b.BTest", TestType.UNIT),
+                candidate("dspace-api", "org.dspace.a.ATest", TestType.UNIT)));
+
+        assertEquals(
+                List.of("org.dspace.a.ATest", "org.dspace.b.BTest"),
+                runner.executedTestClasses());
+        assertTrue(scheduler.enrichments().stream()
+                .noneMatch(RiskEnrichmentStage.Enrichment::hasHistory));
+    }
+
+    @Test
+    void laterWaveReenrichesTheIdentityFromMergedMetadata() {
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(
+                new CandidateMerger(),
+                new WaveExecutor(runner),
+                new RiskEnrichmentStage(TestHistorySource.empty()));
+        ExecutionCandidate transitive = new ExecutionCandidate(
+                MODULE, "org.dspace.a.ATest", TestType.UNIT,
+                ImpactReason.TRANSITIVE_DEPENDENCY, 10L);
+
+        scheduler.submitAndDrain(wave(1, transitive));
+        assertEquals(0.4,
+                scheduler.enrichment(transitive.identity()).orElseThrow().riskScore(), 1e-12);
+
+        scheduler.submit(wave(2, candidate("org.dspace.a.ATest", TestType.UNIT)));
+
+        assertEquals(0.5,
+                scheduler.enrichment(transitive.identity()).orElseThrow().riskScore(), 1e-12,
+                "the direct impact of the later wave must replace the transitive signal");
+    }
 }

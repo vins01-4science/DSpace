@@ -2,9 +2,11 @@ package org.dspace.testgraph.scheduler;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -51,15 +53,27 @@ import java.util.concurrent.locks.ReentrantLock;
  * the end. An interrupt stops dispatching further groups (the current group is
  * recorded as FAILED and later groups stay PENDING for a later drain).</p>
  *
+ * <p><strong>Historical ranking (M3).</strong> An optional
+ * {@link RiskEnrichmentStage} enriches every submitted identity with its
+ * history, risk and SPEC §5.3 priority; pending groups are then dispatched in
+ * {@link RiskEnrichmentStage#PRIORITY_ORDER} (stable tests first, then higher
+ * priority, then identity) instead of plain identity order. Flaky tests are
+ * deprioritized but never excluded, and their reasons stay available through
+ * {@link #flakyTests()}. Without a stage the scheduler keeps the identity
+ * order, so the enrichment is fully injectable and deterministic.</p>
+ *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class SpeculativeScheduler {
 
     private final CandidateMerger merger;
     private final WaveDispatcher dispatcher;
+    private final RiskEnrichmentStage enrichmentStage;
 
     private final Map<TestIdentity, ScheduledCandidate> snapshot = new TreeMap<>();
     private final Map<TestIdentity, TestExecutionResult> results = new TreeMap<>();
+    private final Map<TestIdentity, RiskEnrichmentStage.Enrichment> enrichments =
+            new TreeMap<>();
     private final ReentrantLock drainLock = new ReentrantLock();
 
     private Thread drainingThread;
@@ -70,8 +84,20 @@ public final class SpeculativeScheduler {
     }
 
     public SpeculativeScheduler(CandidateMerger merger, WaveDispatcher dispatcher) {
+        this(merger, dispatcher, null);
+    }
+
+    /**
+     * Scheduler with an optional historical ranking stage; {@code null} keeps
+     * the deterministic identity order.
+     */
+    public SpeculativeScheduler(
+            CandidateMerger merger,
+            WaveDispatcher dispatcher,
+            RiskEnrichmentStage enrichmentStage) {
         this.merger = Objects.requireNonNull(merger, "merger must not be null");
         this.dispatcher = Objects.requireNonNull(dispatcher, "dispatcher must not be null");
+        this.enrichmentStage = enrichmentStage;
     }
 
     /**
@@ -90,6 +116,19 @@ public final class SpeculativeScheduler {
             snapshot.clear();
             for (ScheduledCandidate candidate : merged) {
                 snapshot.put(candidate.identity(), candidate);
+            }
+            if (enrichmentStage != null) {
+                Set<TestIdentity> submitted = new TreeSet<>();
+                for (ExecutionCandidate candidate : wave.candidates()) {
+                    submitted.add(candidate.identity());
+                }
+                for (TestIdentity identity : submitted) {
+                    ScheduledCandidate current = snapshot.get(identity);
+                    if (current != null) {
+                        enrichments.put(
+                                identity, enrichmentStage.enrich(current.candidate()));
+                    }
+                }
             }
         }
     }
@@ -169,6 +208,48 @@ public final class SpeculativeScheduler {
         return Collections.unmodifiableSet(new TreeSet<>(results.keySet()));
     }
 
+    /**
+     * Historical enrichment of every submitted identity, sorted by identity.
+     * Empty when the scheduler has no {@link RiskEnrichmentStage}.
+     */
+    public synchronized List<RiskEnrichmentStage.Enrichment> enrichments() {
+        return List.copyOf(enrichments.values());
+    }
+
+    /** Enrichment of one identity, if it was submitted and enriched. */
+    public synchronized Optional<RiskEnrichmentStage.Enrichment> enrichment(
+            TestIdentity identity) {
+        Objects.requireNonNull(identity, "identity must not be null");
+        return Optional.ofNullable(enrichments.get(identity));
+    }
+
+    /**
+     * Flaky identities with their recorded reasons, sorted by identity. They
+     * are reported separately but were still dispatched: deprioritized, never
+     * dropped.
+     */
+    public synchronized List<RiskEnrichmentStage.Enrichment> flakyTests() {
+        return enrichments.values().stream()
+                .filter(RiskEnrichmentStage.Enrichment::flaky)
+                .toList();
+    }
+
+    /**
+     * Failures of tests flagged as flaky, with their reasons. Such a failure is
+     * never hidden from {@link #failures()}, but the report can attribute it to
+     * instability instead of a regression, so a flaky test cannot block a PR
+     * silently.
+     */
+    public synchronized List<RiskEnrichmentStage.Enrichment> flakyFailures() {
+        return enrichments.values().stream()
+                .filter(RiskEnrichmentStage.Enrichment::flaky)
+                .filter(enrichment -> {
+                    TestExecutionResult result = results.get(enrichment.identity());
+                    return result != null && result.state() == ExecutionState.FAILED;
+                })
+                .toList();
+    }
+
     public synchronized FallbackReason fallbackReason() {
         return fallbackReason;
     }
@@ -233,6 +314,7 @@ public final class SpeculativeScheduler {
     private List<ExecutionCandidate> nextPendingGroup() {
         List<ScheduledCandidate> pending = snapshot.values().stream()
                 .filter(candidate -> candidate.state() == ExecutionState.PENDING)
+                .sorted(pendingOrder())
                 .toList();
         if (pending.isEmpty()) {
             return List.of();
@@ -244,6 +326,30 @@ public final class SpeculativeScheduler {
                 .filter(candidate -> candidate.module().equals(module)
                         && candidate.testType() == testType)
                 .toList();
+    }
+
+    /**
+     * Pending order: historical ranking when a stage is configured, identity
+     * order otherwise. Enrichment lookups are complete for every submitted
+     * identity; a missing entry falls back to identity order instead of
+     * failing or reordering nondeterministically.
+     */
+    private Comparator<ScheduledCandidate> pendingOrder() {
+        if (enrichmentStage == null) {
+            return ScheduledCandidate.DETERMINISTIC_ORDER;
+        }
+        return (left, right) -> {
+            RiskEnrichmentStage.Enrichment leftEnrichment = enrichments.get(left.identity());
+            RiskEnrichmentStage.Enrichment rightEnrichment = enrichments.get(right.identity());
+            if (leftEnrichment == null || rightEnrichment == null) {
+                return ScheduledCandidate.DETERMINISTIC_ORDER.compare(left, right);
+            }
+            int byRanking =
+                    RiskEnrichmentStage.PRIORITY_ORDER.compare(leftEnrichment, rightEnrichment);
+            return byRanking != 0
+                    ? byRanking
+                    : ScheduledCandidate.DETERMINISTIC_ORDER.compare(left, right);
+        };
     }
 
     private void record(TestExecutionResult result) {

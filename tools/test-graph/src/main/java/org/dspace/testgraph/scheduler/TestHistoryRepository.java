@@ -42,7 +42,7 @@ import java.util.Optional;
  *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
-public final class TestHistoryRepository implements AutoCloseable {
+public final class TestHistoryRepository implements TestHistorySource, AutoCloseable {
 
     /** Schema version this code knows how to read and write. */
     public static final int CURRENT_SCHEMA_VERSION = 1;
@@ -235,6 +235,12 @@ public final class TestHistoryRepository implements AutoCloseable {
         } catch (SQLException e) {
             throw failure("read executions of " + module + "/" + testClass, e);
         }
+    }
+
+    /** All stored executions of one identity, oldest first. */
+    public synchronized List<TestExecution> executions(TestIdentity identity) {
+        Objects.requireNonNull(identity, "identity must not be null");
+        return executions(identity.module(), identity.testClass());
     }
 
     /**

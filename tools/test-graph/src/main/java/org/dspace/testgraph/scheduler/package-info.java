@@ -39,6 +39,11 @@
  * {@link org.dspace.testgraph.scheduler.RiskScorer} /
  * {@link org.dspace.testgraph.scheduler.PriorityCalculator} turn history into an
  * explainable ranking. Missing history uses conservative defaults and never
- * excludes an impacted test.</p>
+ * excludes an impacted test. {@link org.dspace.testgraph.scheduler.RiskEnrichmentStage}
+ * joins them to speculative scheduling: pending groups are ordered by the
+ * SPEC §5.3 priority, flaky tests are deprioritized and reported with their
+ * reasons but never excluded, and
+ * {@link org.dspace.testgraph.scheduler.RetentionPolicy} makes the caller-owned
+ * history retention explicit.</p>
  */
 package org.dspace.testgraph.scheduler;
