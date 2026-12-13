@@ -1,7 +1,8 @@
 # Tooling checks — fast guard for the test-impact pipeline itself.
 #
-# Runs the local harness (tools/test-graph/tests/run-local-checks.sh) plus shell
-# syntax and workflow-YAML parsing. Without this job the round-3/round-4
+# Runs the local harness (tools/test-graph/tests/run-local-checks.sh), the
+# merge-patch publication probe (run-merge-patch-checks.sh) plus shell syntax
+# and workflow-YAML parsing. Without this job the round-3/round-4
 # regression tests were never executed in CI, so a change could silently break
 # the gate's own logic (S11). The Maven step goes first: it compiles
 # tools/test-graph and runs its JUnit 5 suite, warming ~/.m2 (it may download
@@ -60,3 +61,6 @@ jobs:
 
       - name: Pipeline unit checks
         run: bash tools/test-graph/tests/run-local-checks.sh
+
+      - name: Merge-patch publication checks
+        run: bash tools/test-graph/tests/run-merge-patch-checks.sh

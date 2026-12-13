@@ -15,9 +15,11 @@
 #     static tables (class_refs, property_impact, ...) are recomputed from the
 #     unioned inputs. Nothing is ever under-selected; over-conservative overlap
 #     is healed by the weekly full rebuild.
-#   - The PR gate (test-affected.yml) already validated the changes green when
-#     they merged, so this workflow may treat affected-test failures as coverage
-#     loss, not merge blockers.
+#   - Index maintenance is decoupled from test success (SPEC §10 / MF-04):
+#     affected-test failures are captured, not fatal, so the merged baseline is
+#     still published whenever the index update itself succeeded. The job then
+#     fails at the end for the test failure. A failed index update publishes
+#     nothing and fails the job as well; the two outcomes are independent.
 #
 # Output: a new `impact-index` artifact (root-index.sqlite + built-from.txt set
 # to the pushed SHA), same name/path as impact-index.yml so every consumer
@@ -294,6 +296,7 @@ jobs:
           echo "prune=$BLAST" >> "$GITHUB_OUTPUT"
 
       - name: Run affected tests with per-test coverage
+        id: tests
         if: steps.baseline.outputs.db != '' && steps.affected.outputs.skip != '1'
         run: |
           cd "$GITHUB_WORKSPACE"
@@ -311,6 +314,11 @@ jobs:
           IT="${{ steps.affected.outputs.it }}"
           BLAST="${{ steps.affected.outputs.blast }}"
           MODULES="${{ steps.affected.outputs.modules }}"
+          # MF-04: a failing test run must not abort the job. It is recorded
+          # here, the coverage it did produce is still merged and published
+          # below, and a final workflow step fails the job at the end. The index
+          # update has its own, independent failure path.
+          TESTS_FAILED=0
           # Do NOT pass -am here. With -am, dspace-parent is rebuilt inside this
           # reactor, which re-assembles testEnvironment.zip WITHOUT the
           # org.dspace:dspace module (never built by a -am reactor) — that zip is
@@ -327,33 +335,34 @@ jobs:
             echo "Blast-radius change -> running the FULL reactor (UT + IT)."
             $MVN -Ptest-class-graph -DskipUnitTests=false -DskipIntegrationTests=false \
               -DfailIfNoTests=false verify \
-              || { echo "!! full-reactor tests FAILED (see surefire/failsafe summaries above)"; exit 1; }
+              || { echo "!! full-reactor tests FAILED (see surefire/failsafe summaries above)"; TESTS_FAILED=1; }
           else
             if [ -n "$UT" ]; then
               # $MVN unquoted on purpose: job env MVN="mvn -o -B" is a flag string,
               # and word-splitting must apply (a quoted "$MVN" would be one command).
               #
-              # A non-zero exit here FAILS the run. Test failures or a broken test
-              # environment must surface loudly — a green run that silently lost all
-              # per-test coverage was the original false-green bug of this workflow.
+              # A non-zero exit is recorded (MF-04), not fatal: the job fails at
+              # the end, after the index has been merged and published. Test
+              # failures or a broken test environment must still surface loudly.
               $MVN -Ptest-class-graph -DskipUnitTests=false -DskipIntegrationTests=true \
                 -DfailIfNoTests=false test "-Dtest=$UT" \
-                || { echo "!! affected unit tests FAILED (see surefire summary above)"; exit 1; }
+                || { echo "!! affected unit tests FAILED (see surefire summary above)"; TESTS_FAILED=1; }
             fi
             if [ -n "$IT" ]; then
               $MVN -Ptest-class-graph -DskipUnitTests=true -DskipIntegrationTests=false \
                 -DfailIfNoTests=false verify "-Dit.test=$IT" \
-                || { echo "!! affected integration tests FAILED (see failsafe summary above)"; exit 1; }
+                || { echo "!! affected integration tests FAILED (see failsafe summary above)"; TESTS_FAILED=1; }
             fi
             if [ -n "$MODULES" ] && [ -z "$UT" ] && [ -z "$IT" ]; then
               # S10 fallback: the index found nothing for a non-doc change, so run
               # the full suites of the touched modules (reactor artifacts are in m2
-              # from the install step, hence no -am). A non-zero exit FAILS the run;
-              # the baseline must not advance on a failed/empty test run.
+              # from the install step, hence no -am). A non-zero exit is recorded
+              # like any other test failure (MF-04); the baseline below only
+              # advances if the index merge itself succeeds.
               echo "Module fallback -> full suites (UT + IT) of: $MODULES"
               $MVN -Ptest-class-graph -pl "$MODULES" -DskipUnitTests=false -DskipIntegrationTests=false \
                 -DfailIfNoTests=false verify \
-                || { echo "!! module-fallback tests FAILED (see surefire/failsafe summaries above)"; exit 1; }
+                || { echo "!! module-fallback tests FAILED (see surefire/failsafe summaries above)"; TESTS_FAILED=1; }
             fi
           fi
 
@@ -405,6 +414,16 @@ jobs:
             exit 1
           fi
           echo "report check OK: $RAN report(s), all named affected classes executed."
+
+          # MF-04: hand the test outcome to the final gate. This step exits 0
+          # even when tests failed, so the merge/publish steps still run; the
+          # job's failure is raised once, at the end, by the gate below.
+          if [ "$TESTS_FAILED" -eq 1 ]; then
+            echo "tests_ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=affected tests failed::the index update still runs; the job fails at the end"
+          else
+            echo "tests_ok=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build per-module delta partials
         if: steps.baseline.outputs.db != '' && steps.affected.outputs.skip != '1'
@@ -517,3 +536,13 @@ jobs:
             target/test-graph/root-index.sqlite
             target/test-graph/built-from.txt
           retention-days: 90
+
+      # MF-04 final gate: the publication above is deliberately independent of
+      # the test outcome, so the job's red/green is decided here. The implicit
+      # success() means an earlier index-update failure already failed the run;
+      # this step adds the test failure on top.
+      - name: Fail on affected-test failures
+        if: steps.tests.outputs.tests_ok == 'false'
+        run: |
+          echo "::error title=affected tests failed::affected tests did not pass; the index update ran independently and its outcome is in the merge step"
+          exit 1
