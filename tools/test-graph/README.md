@@ -11,10 +11,13 @@ cadence layers:
 * **PR gate** — `.github/workflows/test-affected.yml`, per PR: download the
   latest index and run **only** the tests affected by the PR.
 
-Everything lives under `tools/test-graph/` as a single-file Java program
-(`TestGraph.java`) plus small shell drivers. No Maven module, no plugin — the
-Java file is compiled and run directly (`run.sh`) with three runtime jars
-resolved from your local `~/.m2`.
+Everything lives under `tools/test-graph/`: the single-file Java program
+(`TestGraph.java`) plus small shell drivers, and a Maven module (`pom.xml`,
+`src/main/java/org/dspace/testgraph/scheduler/`) for the scheduler/plan model.
+`TestGraph.java` is not a Maven plugin: it is compiled and run directly
+(`run.sh`) with three runtime jars resolved from your local `~/.m2`. The
+scheduler module is built and tested separately with
+`mvn -f tools/test-graph/pom.xml test`.
 
 ## How it works
 

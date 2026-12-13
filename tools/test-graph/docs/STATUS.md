@@ -2,13 +2,16 @@
 
 - **Date:** 2026-12-13
 - **Branch:** `task/test-class-graph-phase0` (tracks
-  `vins-fork/task/test-class-graph-phase0` at `9d7ce0099f3`; 5 commits pushed
-  above `3faa5f1e7b5`)
-- **Pushed commits:** `94e1d99de69`, `d782581f650`, `3652bda4444`,
-  `9e7c6613c15`, `9d7ce0099f3`
-- **Working tree:** uncommitted docs edits from this pass; untracked root review
-  notes (`A2-REFERENCES.md`, `ROUND3-ADVERSARIAL-REVIEW.md`,
-  `ROUND4-FIX-PLAN.md`)
+  `vins-fork/task/test-class-graph-phase0`)
+- **Tip:** `1a790baa8c6` locally. The two throwaway probe commits
+  `5a98b153c6f`, `dcb5cb773fe` were dropped locally; the remote still has them
+  until a force push.
+- **Pushed commits above `3faa5f1e7b5`:** `94e1d99de69`, `d782581f650`,
+  `3652bda4444`, `9e7c6613c15`, `9d7ce0099f3`, `1a790baa8c6` (the remote also
+  carries the two throwaway probes on top).
+- **Working tree:** clean after this docs commit; untracked local notes:
+  `A2-REFERENCES.md`, `ROUND3-ADVERSARIAL-REVIEW.md`, `ROUND4-FIX-PLAN.md` at the
+  root and `tools/test-graph/docs/HANDOFF.md`
 - **Latest baseline artifact:** format-v1 `impact-index` from run `49113938816`
   (SUCCESS, ~16 min, tip `9d7ce0099f3`): `root-index.sqlite` 51,650,560 bytes,
   `meta.format_version=1`, `PRAGMA user_version=1`, 5,184 tests, 27,975 class
@@ -58,8 +61,9 @@ run crashed`; sequential runs pass (root cause not investigated).
 
 - **Actions:** had been disabled on the fork; re-enabled around 13:10 UTC on
   2026-12-13. Push and `pull_request` workflows run afterwards.
-- **Push:** 5 commits to `vins-fork/task/test-class-graph-phase0`, tip
-  `9d7ce0099f3`.
+- **Push:** feature commits to `vins-fork/task/test-class-graph-phase0`,
+  local tip `1a790baa8c6`. The remote also carried two throwaway probe commits
+  (`5a98b153c6f`, `dcb5cb773fe`), dropped locally and pending a force push.
 - **Impact Index (baseline), run `49113938816`:** SUCCESS in ~16 min. New
   `root-index.sqlite`: 51,650,560 bytes, built-from `9d7ce0099f3`,
   `meta.format_version=1`, `meta.source_commit=9d7ce0099f3`,
@@ -88,43 +92,55 @@ run crashed`; sequential runs pass (root cause not investigated).
   `TEST-org.dspace.app.requestitem.CollectionAdministratorsRequestItemStrategyTest.xml`;
   S3/S4 passed; ut-fqcn exact. PR closed unmerged; branch and worktree
   deleted.
+- **Test Affected (PR), selective IT:** PR #29, run `49122750106`: SUCCESS in
+  4m53s, 1 IT selected, 2 tests green, no fallback. Format-v1 baseline pickup
+  is now verified for both selective paths; full-suite fallback and merge-patch
+  remain unverified (MF-11).
 - **Gate integrity:** the real step, run locally against PR #24, exits 1 and
   prints `::error::This PR modifies the test pipeline / gate itself` plus 71
   protected paths; those match the PR files API exactly (filename +
-  previous_filename). However, every `pull_request_target` workflow
-  startup-fails with **0 jobs** in this repo (Gate integrity and Check for merge
-  conflicts), while `pull_request` workflows run. Cause unresolved; needs
-  GitHub settings/support. A minimal push-triggered probe workflow succeeded.
+  previous_filename). For hours every `pull_request_target` workflow
+  startup-failed with **0 jobs** in this repo (Gate integrity and Check for
+  merge conflicts), while `pull_request` workflows ran; a minimal
+  push-triggered probe workflow succeeded. After a user intervention the
+  `pull_request_target` workflows resumed on 2026-12-13; the cause was not
+  determined (MF-13). PR #33 (non-protected) then passed and PR #34 (touching
+  `tools/`) failed with the gate error.
 - **Ruleset `23280515` "Require pipeline gate check":** requires status checks
-  `gate-integrity` and `affected-tests` only. It has no `pull_request` rule, so
-  code-owner review is not required and S1 enforcement is partial (MF-14, P2).
-- **Cleanup:** PRs #24/#25 closed unmerged; base ref `throwaway/base-3faa5f1`
-  and branch `task/actions-probe` deleted.
+  `gate-integrity` and `affected-tests`, plus a `pull_request` rule: 1 approval,
+  code-owner review, stale review dismissal on push, thread resolution. Bypass:
+  repository admin role, `bypass_mode: always` (MF-14 fixed externally).
+- **Cleanup:** all throwaway PRs (#24, #25, #26, #29, #33, #34, #35) were
+  closed unmerged and their branches deleted; base ref `throwaway/base-3faa5f1`
+  deleted. The two probe commits `5a98b153c6f`, `dcb5cb773fe` were dropped
+  locally and remain on the remote until a force push.
 
 ## Next actions (top 5)
 
-1. Fix the `pull_request_target` startup failure so `gate-integrity` can report
-   (MF-13); needs GitHub settings/support.
-2. Exercise the remaining PR-gate paths with the v1 baseline: IT selection,
-   full-suite fallback and merge-patch (MF-11; the selective UT path is
-   verified by PR #26).
-3. Decide whether ruleset `23280515` should require code-owner review (S1,
-   MF-14).
-4. Parse Surefire/Failsafe reports per class in `WaveExecutor` and fail a
-   selected-but-absent class instead of trusting the group exit code (MF-09).
-5. Wire the plan into `test-affected.yml` behind a default-off flag with
+1. Parse Surefire/Failsafe reports per class in `WaveExecutor` and fail a
+   selected-but-absent class instead of trusting the group exit code (MF-09,
+   top development item).
+2. Build the M5 shadow mode, metrics report and replay harness to measure
+   recall and the selection ratio (M5, M0 recall baseline).
+3. Exercise the remaining PR-gate paths with the v1 baseline: full-suite
+   fallback and merge-patch (MF-11; selective UT is verified by PR #26 and
+   selective IT by PR #29).
+4. Wire the plan into `test-affected.yml` behind a default-off flag with
    rollback, and add the AC01 compatibility test (M6, MF-06); close the M0 gate
-   items (recall baseline, packaging decision, savings target) as they land.
+   items (packaging decision, savings target) as they land.
+5. Force-push the branch to drop the two throwaway probe commits from the
+   remote (already dropped locally).
 
 ## Blockers and open risks
 
-- `gate-integrity` never starts on `pull_request_target` (0 jobs), so the
-  required check is never reported; cause unresolved (MF-13).
-- Ruleset `23280515` requires `gate-integrity` and `affected-tests` but not
-  code-owner review (S1 partial, MF-14, P2).
-- PR-gate pickup of the format-v1 baseline is verified only for the selective
-  UT path; IT selection, full-suite fallback and merge-patch remain unverified
-  (MF-11).
+- `pull_request_target` startup resumed on 2026-12-13 after a user
+  intervention, but the cause is unknown, so a recurrence cannot be excluded
+  (MF-13, fixed externally with cause undetermined).
+- Ruleset `23280515` now requires 1 approval and code-owner review, but
+  repository admins can bypass with `bypass_mode: always`; with a single owner
+  this is the remaining S1 enforcement gap (MF-14 residual).
+- PR-gate pickup of the format-v1 baseline is verified for the selective UT and
+  IT paths; full-suite fallback and merge-patch remain unverified (MF-11).
 - M0 gate open while M1-M3 are delivered (MF-05).
 - M2 group verdict can report a false green until reports are parsed per class
   (MF-09).

@@ -128,7 +128,7 @@ unverified), `UNVERIFIED`.
 - **Owner milestone:** M2.
 - **Status:** OPEN.
 
-### MF-11 — P2: format-v1 baseline pickup is verified only for the selective UT path
+### MF-11 — P2: format-v1 baseline pickup is verified for the selective UT and IT paths
 
 - **Evidence (measured from the artifacts, 2026-12-13):**
   - *Legacy*: run `37292277650` (`Impact Index (baseline)`,
@@ -159,13 +159,17 @@ unverified), `UNVERIFIED`.
   `CollectionAdministratorsRequestItemStrategyTest`, IT empty. The test ran
   (1 test, 0 failures, 2.9s) and produced
   `TEST-org.dspace.app.requestitem.CollectionAdministratorsRequestItemStrategyTest.xml`;
-  S3/S4 passed and the FQCN was exact. The IT path, full-suite fallback and
-  merge-patch remain **UNVERIFIED**.
+  S3/S4 passed and the FQCN was exact.
+- **PR-gate pickup, selective IT path:** verified on PR #29, run
+  `49122750106`: Test Affected (PR) SUCCESS in 4m53s, 1 IT selected, 2 tests
+  green, no fallback. Full-suite fallback and merge-patch remain
+  **UNVERIFIED**.
 - **Why it matters:** the legacy artifact is conservative (never a false
   green), but selective execution is disabled and the PR gate pays the full
   cost.
 - **Owner milestone:** M6 (rollout) / M1 (index format).
-- **Status:** OPEN (UT path verified). A Test Affected run on PR #25
+- **Status:** OPEN (UT and IT paths verified; merge-patch and full-suite
+  fallback UNVERIFIED). A Test Affected run on PR #25
   (`49114358378`) completed with failure after 40:59 min on the *legacy*
   baseline: full-reactor fallback and 2 test failures
   (`SubmissionFormsControllerIT.preferLanguageTest`,
@@ -179,8 +183,8 @@ unverified), `UNVERIFIED`.
   plugin", while `tools/test-graph/pom.xml` and
   `src/main/java/org/dspace/testgraph/scheduler/` exist since `d782581f650`.
 - **Owner milestone:** M1/M2.
-- **Status:** OPEN. The README is outside this documentation pass's `docs/`
-  ownership.
+- **Status:** **FIXED** (docs-only, 2026-12-13): the README paragraph now
+  names the scheduler Maven module.
 
 ### MF-13 — P1: `gate-integrity` never starts on `pull_request_target`
 
@@ -193,31 +197,42 @@ unverified), `UNVERIFIED`.
   `::error::This PR modifies the test pipeline / gate itself` plus 71
   protected paths; those match the PR files API exactly (filename +
   previous_filename).
-- **Why it matters:** the gate logic is validated, but the required
-  `gate-integrity` check is never reported by the workflow, so the ruleset
-  cannot be satisfied by a normal run. It fails closed (blocked PRs) rather
-  than open, unless a bypass applies (bypass list UNVERIFIED).
+- **Resolution (external, 2026-12-13):** after the startup failures had
+  persisted for hours, `pull_request_target` workflows resumed following a
+  user intervention. The cause was not determined and no code change was
+  made; a recurrence cannot be excluded.
+- **Why it matters:** the gate logic is validated, but while the workflow
+  startup-failed the required `gate-integrity` check was never reported, so the
+  ruleset could not be satisfied by a normal run. It fails closed (blocked PRs)
+  rather than open, unless a bypass applies (repository admins can bypass with
+  `bypass_mode: always`; see MF-14).
 - **Owner milestone:** M6 (repository settings).
-- **Status:** OPEN. Cause unresolved; needs GitHub settings/support. No code
-  defect has been demonstrated.
+- **Status:** **FIXED** (external, 2026-12-13, cause undetermined). No code
+  defect was demonstrated: startup resumed after a user intervention. The root
+  cause is unknown, so keep monitoring for a recurrence.
 
 ### MF-14 — P2: S1 enforcement is partial: no code-owner review requirement
 
-- **Evidence:** ruleset `23280515` "Require pipeline gate check" requires the
-  status checks `gate-integrity` and `affected-tests` only. It has no
-  `pull_request` rule, so review from code owners is not required even though
-  `.github/CODEOWNERS` exists. With MF-13, the required `gate-integrity` check
-  is also never produced.
+- **Evidence (superseded):** ruleset `23280515` "Require pipeline gate check"
+  required the status checks `gate-integrity` and `affected-tests` only. It had
+  no `pull_request` rule, so review from code owners was not required even
+  though `.github/CODEOWNERS` exists.
+- **Resolution (external setting, 2026-12-13):** ruleset `23280515` now has a
+  `pull_request` rule: 1 approval, code-owner review, stale review dismissal on
+  push, thread resolution. Bypass: repository admin role, `bypass_mode:
+  always`. PR #35 showed `BLOCKED` / `REVIEW_REQUIRED`, consistent with the rule
+  being enforced. With a single owner, merging still needs the admin bypass or
+  a second person's approval.
 - **Severity rationale (P2, not P1):** `gate-integrity` is a required check
   and, when it runs, rejects PRs touching protected paths (verified against PR
   #24); no bypass of that check is demonstrated. The missing code-owner review
   is a defense-in-depth gap, not a demonstrated gate bypass.
-- **Why it matters:** a PR touching `tools/`, `.github/` or `pom.xml` needs
-  only the two checks, not a CODEOWNER approval; S1's protection is weaker
-  than the in-tree design intends.
+- **Why it matters:** before the ruleset change, a PR touching `tools/`,
+  `.github/` or `pom.xml` needed only the two checks, not a CODEOWNER
+  approval; S1's protection was weaker than the in-tree design intends.
 - **Owner milestone:** M6 (repository settings).
-- **Status:** OPEN (external setting). Decide whether to add a `pull_request`
-  rule with "Require review from Code Owners".
+- **Status:** **FIXED** (external setting, 2026-12-13). Residual: the
+  repository-admin bypass still allows a self-merge for the sole owner.
 
 ---
 
@@ -238,7 +253,7 @@ MED/LOW/NIT→P2.
 
 | ID | Sev | Finding | Evidence that it is fixed at this HEAD | Status |
 | --- | --- | --- | --- | --- |
-| S1 | P0 | PR can rewrite its own gate workflow | `gate-integrity.yml` runs on `pull_request_target` from the base branch; `.github/CODEOWNERS` protects `.github/`, `tools/`, `dspace-test-trace/`, `pom.xml`; harness S1 passes; the real gate step rejects PR #24 (71 paths match the files API) | **FIXED-IN-TREE**, enforcement partial: ruleset `23280515` requires `gate-integrity` + `affected-tests` but not code-owner review (MF-14, P2), and `pull_request_target` workflows never start (0 jobs), so `gate-integrity` is never reported (MF-13, P1) |
+| S1 | P0 | PR can rewrite its own gate workflow | `gate-integrity.yml` runs on `pull_request_target` from the base branch; `.github/CODEOWNERS` protects `.github/`, `tools/`, `dspace-test-trace/`, `pom.xml`; harness S1 passes; the real gate step rejects PR #24 (71 paths match the files API) | **FIXED** (in-tree gate + external enforcement): ruleset `23280515` requires `gate-integrity` + `affected-tests` plus 1 approval and code-owner review (MF-14); `pull_request_target` startup resumed 2026-12-13 with cause undetermined (MF-13). Residual: repository-admin bypass |
 | S2 | P0 | `--diff-filter=ADMR` hides typechanges | `--no-renames --diff-filter=ADMRT` in `affected.sh:58,155`, `test-affected.yml:191`, `merge-patch.yml:205`; harness S2/S8 | **FIXED** |
 | S3 | P1 | Committed fake report satisfies the zero-report backstop | stale reports deleted before the run (`test-affected.yml:226`, mirror `merge-patch.yml:303`); zero-report backstop after it (`:269`) | **FIXED** (mirror gap closed: MF-08) |
 | S4 | P1 | Backstop is global, not per selected class | per-named-class assertion added (`test-affected.yml:305-343`, `merge-patch.yml` mirror); exact-FQCN sidecar check with simple-name floor; harness S4 | **FIXED** (residual MF-07 closed) |
@@ -276,8 +291,8 @@ modified by this reconciliation; `PLAN.md` changed only in checkbox lines.
 
 | Item | Why unverified | What is needed |
 | --- | --- | --- |
-| S1 enforcement | Ruleset `23280515` requires `gate-integrity` + `affected-tests` only (read 2026-12-13); code-owner review is not required, and ruleset bypass actors were not inspected | Decide on a `pull_request` rule with "Require review from Code Owners"; inspect the bypass list |
-| `gate-integrity` startup | Every `pull_request_target` workflow startup-fails with 0 jobs; cause unknown | GitHub settings/support investigation (MF-13) |
+| S1 enforcement bypass | Ruleset `23280515` now requires `gate-integrity` + `affected-tests`, 1 approval and code-owner review, but repository admins bypass with `bypass_mode: always` (read 2026-12-13) | Decide whether the admin bypass is acceptable with a single owner, or require a second reviewer |
+| `gate-integrity` startup root cause | `pull_request_target` workflows startup-failed with 0 jobs for hours, then resumed after a user intervention on 2026-12-13; the cause is unknown | Root-cause it if the startup failure recurs (MF-13) |
 | Landing the branch | Push is verified (5 commits, tip `9d7ce0099f3`); merging the real branch PR under the ruleset is not | Open the real PR and merge (self-approval rules included) |
 | CI timings, first feedback, fallback frequency | Measured: baseline rebuild ~16 min, Tooling checks 2m9s/3m21s, selective Test Affected 4m31s (PR #26), full-reactor fallback 40:59 min (PR #25, run `49114358378`). Merge-patch timing and fallback frequency are still missing | Run merge-patch and collect fallback frequency across PR runs in `BASELINE.md` §7 |
 | Artifact-size impact | The format-v1 artifact is 2.78× the legacy size (51.7 vs 18.6 MB); transfer time and quota impact were not measured | Measure upload/download time and confirm the retention policy |
