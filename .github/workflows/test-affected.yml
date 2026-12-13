@@ -36,9 +36,12 @@ jobs:
       MAVEN_OPTS: "-Xmx2048M"
       GH_TOKEN: ${{ github.token }}
       # M6 rollout flag (default OFF). When 'true' the job additionally builds
-      # an ExecutionPlan artifact from the SAME selection the legacy arms run;
-      # it never changes which tests run. ROLLBACK = set this back to 'false'
-      # (or delete the two flag-gated steps): the legacy path is untouched.
+      # an ExecutionPlan artifact from the SAME selection the legacy arms run,
+      # then executes that plan through ExecuteCommand (a second run of the same
+      # selection, gated by its exit code). The legacy arms still decide the
+      # selection and stay authoritative: a legacy failure skips the plan run.
+      # ROLLBACK = set this back to 'false'
+      # (or delete the flag-gated steps): the legacy path is untouched.
       TEST_GRAPH_PLAN: 'false'
     steps:
       - name: Checkout PR head
@@ -488,6 +491,51 @@ jobs:
             exit 1
           fi
           # <<< S4: per-named-class report assertion
+
+      # ---- 5. execute the plan (M6 consumer, flag-gated) ----
+      # Consumes the execution-plan.json produced above: ExecuteCommand reads and
+      # validates the plan, dispatches every wave through WaveExecutor with the
+      # Maven-backed runner rooted at the repo checkout, writes
+      # execution-results.json (per identity, sorted) and execution-metrics.json
+      # (SPEC §11), and exits 0 only when every identity is DONE (1 = a test did
+      # not pass, 2 = invalid plan/IO). The legacy "Run affected tests" step is
+      # untouched and still owns the selection.
+      #
+      # `if:` semantics: this step has a plain `if:` and no status function, so
+      # GitHub ANDs it with the implicit success() guard - it is SKIPPED when
+      # the legacy step failed, and can therefore never mask a legacy failure.
+      # It is intentionally NOT continue-on-error: when the flag is on, its exit
+      # code is part of the gate. Rollback: TEST_GRAPH_PLAN='false' skips it.
+      - name: Execute execution plan
+        if: env.TEST_GRAPH_PLAN == 'true'
+        run: |
+          set -euo pipefail
+          PLAN_DIR=target/test-graph/plan
+          mvn -B -q -f tools/test-graph/pom.xml -Dmaven.test.skip=true package
+          mvn -B -q -f tools/test-graph/pom.xml dependency:build-classpath \
+            -Dmdep.includeScope=runtime \
+            -Dmdep.outputFile="$PWD/$PLAN_DIR/classpath.txt"
+          java -cp "tools/test-graph/target/classes:$(cat "$PLAN_DIR/classpath.txt")" \
+            org.dspace.testgraph.scheduler.ExecuteCommand \
+            --plan "$PLAN_DIR/execution-plan.json" \
+            --results "$PLAN_DIR/execution-results.json" \
+            --metrics "$PLAN_DIR/execution-metrics.json" \
+            --repo-root "$PWD"
+
+      # always() so the results/metrics of a failed run are still published;
+      # this step only uploads files and never runs tests, so it cannot mask
+      # a legacy failure either.
+      - name: Upload execution results
+        if: always() && env.TEST_GRAPH_PLAN == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: execution-results
+          path: |
+            target/test-graph/plan/execution-results.json
+            target/test-graph/plan/execution-metrics.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Summarize
         if: always()
