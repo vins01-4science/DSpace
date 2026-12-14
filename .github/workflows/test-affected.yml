@@ -4,11 +4,17 @@
 #   1. Download the baseline impact-index built from the branch this PR targets
 #      (impact-index.yml, published on `main` pushes). Falls back to `main`.
 #      Provenance is validated before use: built-from.txt must be a 40-hex
-#      commit id and an ancestor of the PR head. Missing/invalid/divergent
-#      provenance fails closed to the full suite (SPEC 13.1); a baseline
-#      published before built-from.txt existed is ignored until rebuilt.
-#   2. Diff the PR (base...head) and, for every changed source/config/bean file,
-#      look up the impacted tests in the baseline index (tools/test-graph/affected.sh).
+#      commit id and an ancestor of the PR head. Missing/invalid provenance
+#      fails closed to the full suite (SPEC 13.1); a baseline published before
+#      built-from.txt existed is ignored until rebuilt. The same built-from is
+#      the diff base (step 2) only when it is also an ancestor of the PR base;
+#      otherwise the PR base is kept and the divergence is logged.
+#   2. Diff from the index's built-from commit when it is verifiable (40-hex and
+#      an ancestor of both the PR base and head), so changes merged into the
+#      base after the index build are analyzed too; otherwise diff the PR
+#      (base...head) exactly as before. For every changed source/config/bean
+#      file, look up the impacted tests in the baseline index
+#      (tools/test-graph/affected.sh).
 #   3. Run only those tests:
 #        - unit tests always (root reactor, -Dtest=<csv>)
 #        - integration tests only when an affected test is an IT (-Dit.test=<csv>)
@@ -64,6 +70,7 @@ jobs:
       - name: Download baseline impact-index
         id: baseline
         run: |
+          PR_BASE_SHA="${{ github.event.pull_request.base.sha }}"
           BASE_BRANCH="${{ github.event.pull_request.base.ref }}"
           RUN_ID=""
           # Newest run on a branch that ACTUALLY carries the impact-index
@@ -102,28 +109,69 @@ jobs:
           if [ -n "$RUN_ID" ]; then
             if gh run download "$RUN_ID" -n impact-index -D ./idx 2>/dev/null && [ -f ./idx/root-index.sqlite ]; then
               BUILT_FROM="$(cat ./idx/built-from.txt 2>/dev/null || true)"
+              # >>> M6-PROV: baseline provenance and diff base (MF-16)
+              # Extracted and executed by tests/run-local-checks.sh: keep this
+              # block self-contained. Inputs: BUILT_FROM, PR_BASE_SHA, RUN_ID.
+              # Outputs (GITHUB_OUTPUT): db, diff_base.
+              #
               # Exactly one line is expected: strip ONE trailing LF/CRLF, then
               # reject embedded line breaks (never concatenate lines into a
               # synthetic SHA).
               BUILT_FROM="${BUILT_FROM%$'\n'}"; BUILT_FROM="${BUILT_FROM%$'\r'}"
+              DB=""; DIFF_BASE=""
               # Artifact trust (SPEC.md 13.1): the baseline decides what is
               # skipped, so its provenance must be verifiable. A missing or
               # empty built-from.txt, an embedded line break, a non-40-hex
               # value, or a commit that is not an ancestor of this PR's HEAD is
               # NOT trusted: fail closed to the full-suite arm, never to an
-              # empty affected set. Trade-off (documented): a baseline
-              # published before built-from.txt existed is ignored until it is
-              # rebuilt.
+              # empty affected set. The ancestry probe doubles as the
+              # shallow-fetch check: a commit that was not fetched cannot be an
+              # ancestor and git exits non-zero. Trade-off (documented): a
+              # baseline published before built-from.txt existed is ignored
+              # until it is rebuilt.
               if [ -z "$BUILT_FROM" ] \
                  || [[ "$BUILT_FROM" == *$'\n'* || "$BUILT_FROM" == *$'\r'* ]] \
                  || ! [[ "$BUILT_FROM" =~ ^[0-9a-f]{40}$ ]] \
                  || ! git merge-base --is-ancestor "$BUILT_FROM" HEAD 2>/dev/null; then
-                echo "db=" >> "$GITHUB_OUTPUT"
                 echo "Baseline from run $RUN_ID has unverifiable provenance ('$BUILT_FROM'): missing/invalid built-from or not an ancestor of HEAD -> fall back to the full suite"
               else
-                echo "db=./idx/root-index.sqlite" >> "$GITHUB_OUTPUT"
+                DB=./idx/root-index.sqlite
                 echo "Downloaded baseline index from run $RUN_ID (built from $BUILT_FROM)"
+                # SPEC 13.1: the baseline diff is computed from the index's
+                # built-from commit, not only from the PR merge-base. The index
+                # already knows every commit up to built-from, so the selection
+                # must cover everything after it; otherwise a PR whose base tip
+                # moved past built-from (or a long-lived branch) silently skips
+                # the tests affected by the base..built-from range.
+                #
+                # Correctness guard: built-from must ALSO be an ancestor of the
+                # PR base. Then it is an ancestor of merge-base(base, head) and
+                # diff(built-from, head) covers the legacy diff(merge-base, head)
+                # range. It does NOT replace the PR-base diff: a PR that reverts
+                # a commit landed between built-from and the base is invisible
+                # from built-from (the trees match again) but visible from the
+                # base, so the two diffs are UNIONED downstream - neither range
+                # alone is a superset. If built-from is not on the PR-base
+                # lineage (force-pushed base / artifact from another branch),
+                # diffing from it could add unrelated paths; record that loudly
+                # and keep the PR base only. Exit 1 means "not an ancestor";
+                # anything else (128: missing object, shallow fetch, bad
+                # revision) is "cannot verify" and must not be called a
+                # divergence.
+                PROV_RC=0
+                git merge-base --is-ancestor "$BUILT_FROM" "$PR_BASE_SHA" 2>/dev/null || PROV_RC=$?
+                if [ "$PROV_RC" -eq 0 ]; then
+                  DIFF_BASE="$BUILT_FROM"
+                  echo "Diff base: index built-from $BUILT_FROM (PR base $PR_BASE_SHA; diffs are unioned)"
+                elif [ "$PROV_RC" -eq 1 ]; then
+                  echo "!! built-from $BUILT_FROM is not an ancestor of the PR base $PR_BASE_SHA (diverged baseline lineage) -> diffing from the PR base instead; changes between the two lineages are NOT analyzed"
+                else
+                  echo "!! cannot verify the PR base $PR_BASE_SHA (git exit $PROV_RC: missing object, shallow fetch or bad revision) -> diffing from the PR base instead"
+                fi
               fi
+              echo "db=$DB" >> "$GITHUB_OUTPUT"
+              echo "diff_base=$DIFF_BASE" >> "$GITHUB_OUTPUT"
+              # <<< M6-PROV: baseline provenance and diff base (MF-16)
             else
               echo "db=" >> "$GITHUB_OUTPUT"
               echo "Run $RUN_ID baseline download failed -> fall back to the full suite"
@@ -181,12 +229,24 @@ jobs:
           # always quoted - never spliced into the script by the expression
           # engine.
           DB: ${{ steps.baseline.outputs.db }}
+          DIFF_BASE: ${{ steps.baseline.outputs.diff_base }}
         run: |
           BASE_SHA="${{ github.event.pull_request.base.sha }}"
           HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          # M6 provenance (MF-16): the baseline step sets diff_base to the
+          # index's built-from commit when it is verifiable (40-hex, ancestor
+          # of both HEAD and the PR base). The selection UNIONS that range with
+          # the PR-base range: a PR reverting a commit landed between built-from
+          # and the base is invisible from built-from but visible from the base,
+          # so neither range alone is a superset. Empty -> PR base (the
+          # fallback is logged there). Three-dot is kept for both: with
+          # built-from (an ancestor of HEAD) merge-base(built-from, HEAD) IS
+          # built-from; with the PR base it keeps the legacy merge-base
+          # semantics for a stale PR.
+          DIFF_BASE="${DIFF_BASE:-$BASE_SHA}"
           if [ -n "$DB" ]; then
-            bash tools/test-graph/affected.sh --db "$DB" --base "$BASE_SHA" --head "$HEAD_SHA" \
-              --out target/test-graph/affected
+            bash tools/test-graph/affected.sh --db "$DB" --base "$DIFF_BASE" --union-base "$BASE_SHA" \
+              --head "$HEAD_SHA" --out target/test-graph/affected
             UT_CSV="$(cat target/test-graph/affected/ut.csv)"
             IT_CSV="$(cat target/test-graph/affected/it.csv)"
           else
@@ -225,11 +285,15 @@ jobs:
           DB: ${{ steps.baseline.outputs.db }}
           BASELINE_FOUND: ${{ steps.affected.outputs.baseline_found }}
           FORCE_FULL: ${{ steps.affected.outputs.force_full }}
+          DIFF_BASE: ${{ steps.baseline.outputs.diff_base }}
         run: |
           set -euo pipefail
           # >>> AC02: plan step body
           BASE_SHA="${{ github.event.pull_request.base.sha }}"
           HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          # Same effective diff base as the legacy step (M6 provenance, MF-16):
+          # the plan must describe the selection the gate actually runs.
+          DIFF_BASE="${DIFF_BASE:-$BASE_SHA}"
           OUT=target/test-graph/affected
           PLAN_DIR=target/test-graph/plan
           mkdir -p "$PLAN_DIR"
@@ -273,7 +337,11 @@ jobs:
           # decides the run itself.
           . tools/test-graph/pipeline-lib.sh
           DIFF_FAILED=0
-          CHANGED="$(git diff --no-renames --name-only --diff-filter=ADMRT "$BASE_SHA...$HEAD_SHA")" || DIFF_FAILED=1
+          # UNION of the index-provenance range and the PR-base range (M6,
+          # MF-16): a revert of a commit landed between built-from and the base
+          # is visible only from the base. Used for the blast fallback below;
+          # the plan itself stays an index view of this PR from its base.
+          CHANGED="$(diff_union_files "$HEAD_SHA" "$DIFF_BASE" "$BASE_SHA")" || DIFF_FAILED=1
           if [ "$BASELINE_FOUND" = "false" ] || [ "$DIFF_FAILED" -eq 1 ]; then
             FALLBACK=GRAPH_UNAVAILABLE
           elif printf '%s\n' "$CHANGED" | grep -qE "$BLAST_RE"; then
@@ -329,6 +397,9 @@ jobs:
             ROWS=$((ROWS + 1))
           done <<< "$MODULES"
 
+          # The plan's --base is the PR base on purpose: the plan is an index
+          # view of this PR, and the union above only widens the blast
+          # fallback. DIFF_BASE still feeds that union, never the plan identity.
           java -cp "tools/test-graph/target/classes:$(cat "$PLAN_DIR/classpath.txt")" \
             org.dspace.testgraph.scheduler.PlanCommand \
             --commit "$HEAD_SHA" --base "$BASE_SHA" --index-version "$INDEX_VERSION" \
@@ -347,6 +418,8 @@ jobs:
 
       # ---- 4. run only the affected tests (with module-suite fallback) ----
       - name: Run affected tests
+        env:
+          DIFF_BASE: ${{ steps.baseline.outputs.diff_base }}
         run: |
           UT_CSV="${{ steps.affected.outputs.ut_csv }}"
           IT_CSV="${{ steps.affected.outputs.it_csv }}"
@@ -354,6 +427,11 @@ jobs:
           FORCE_FULL="${{ steps.affected.outputs.force_full }}"
           BASE_SHA="${{ github.event.pull_request.base.sha }}"
           HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          # Same effective diff bases as the selection step (M6 provenance,
+          # MF-16): the blast-radius/module fallbacks must see the same file
+          # list as affected.sh, or the gate could narrow a run the selection
+          # widened.
+          DIFF_BASE="${DIFF_BASE:-$BASE_SHA}"
 
           # One source of truth: the PR diff, computed once. Hoist the blast-radius
           # rule ABOVE the arms so it applies even when the index also found tests:
@@ -364,8 +442,13 @@ jobs:
           # --no-renames: a rename yields BOTH the deleted old path and the added
           # new path, so a guarded file moved out of its prefix stays visible.
           # T: a typechange (e.g. a file replaced by a symlink) is a real change.
-          CHANGED="$(git diff --no-renames --name-only --diff-filter=ADMRT "$BASE_SHA...$HEAD_SHA")" || {
-            echo "!! git diff $BASE_SHA...$HEAD_SHA failed" >&2; exit 1; }
+          # UNION of the index-provenance range and the PR-base range (M6,
+          # MF-16): a PR reverting a commit landed between built-from and the
+          # base is visible only from the base, so neither range alone may
+          # drive the arms.
+          . tools/test-graph/pipeline-lib.sh
+          CHANGED="$(diff_union_files "$HEAD_SHA" "$DIFF_BASE" "$BASE_SHA")" || {
+            echo "!! git diff failed for $DIFF_BASE or $BASE_SHA against $HEAD_SHA" >&2; exit 1; }
 
           # S3: never trust reports committed into the PR checkout. Remove any
           # TEST-*.xml already present so the backstop below counts only reports
@@ -375,8 +458,8 @@ jobs:
           # High-blast-radius: dependencies, shared config, AND the pipeline's
           # whole build/test surface (root assembly `src/`, the coverage listener,
           # Docker/checkstyle config, workflows, tools). Anything here invalidates
-          # the index's notion of impact. Definitions live in pipeline-lib.sh (G9).
-          . tools/test-graph/pipeline-lib.sh
+          # the index's notion of impact. Definitions live in pipeline-lib.sh (G9),
+          # sourced above.
           # >>> AC01: legacy decision body
           # AC01 compatibility contract: this chain alone decides which tests
           # run. It must never read the M6 plan flag or the plan artifact - the

@@ -31,3 +31,25 @@ BLAST_RE='(^|/)pom\.xml$|^dspace/config/|^dspace-test-trace/|^src/|^\.github/|^\
 # Genuinely inert changes: documentation and licence text cannot alter which
 # behaviour the tests exercise, so they may skip a rebuild.
 INERT_RE='\.md$|\.adoc$|^LICENSE$|^NOTICE$'
+
+# ---------------------------------------------------------------------------
+# diff_union_files <head> <base>...
+# Union of the ADMRT/no-renames file lists of git diff <base>...<head> for each
+# base, deduplicated. The PR gate uses it with the index built-from and the PR
+# base: neither range alone is a superset once a PR reverts a commit that
+# landed between them - the revert is invisible from built-from (the two trees
+# match again) but visible from the PR base. A union can only over-select, so
+# it is safe for both the selection and the blast/touched-module arms.
+# Returns non-zero when any diff fails (the caller decides the fallback).
+# ---------------------------------------------------------------------------
+diff_union_files() { # $1=head, $2...=bases
+  local head="$1" base out="" seen=" "
+  shift
+  for base in "$@"; do
+    [ -n "$base" ] || continue
+    case "$seen" in *" $base "*) continue ;; esac
+    seen+="$base "
+    out+="$(git diff --no-renames --name-only --diff-filter=ADMRT "$base...$head")"$'\n' || return 1
+  done
+  printf '%s' "$out" | sed '/^[[:space:]]*$/d' | sort -u
+}

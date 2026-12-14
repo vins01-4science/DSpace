@@ -18,6 +18,11 @@
 #       stderr (a silent empty affected set must not pass).
 #   S12 split-tests.sh fails loud when a class carrying test/suite annotations
 #       matches neither surefire nor failsafe includes (coverage would be lost).
+#   M6-PROV the diff base follows the index built-from when verifiable (loud
+#       fallback to the PR base on a shallow fetch or a diverged lineage), the
+#       selection really misses a test changed between built-from and base, and
+#       a PR that reverts such a change is still selected by the union of both
+#       diffs (neither range alone is a superset).
 #   R0  ASM phase-0 reflection safety net is wired end to end: TestGraph.java
 #       extracts reflection sites, affected.sh emits a force_full marker, and both
 #       workflows fail closed (full reactor) when the marker is present.
@@ -903,6 +908,227 @@ STUB
   else fail "AC02 plan step"; fi
 }
 
+# ---------------------------------------------------------------------------
+# M6-PROV - the diff base follows the index built-from (MF-16) and its guards
+# Extracts the M6-PROV decision block from test-affected.yml and executes it
+# with a stub git, then runs the real affected.sh selection:
+#   * a verifiable built-from (40-hex, ancestor of HEAD and of the PR base) is
+#     the diff base, so changes merged into the base after the index build are
+#     still analyzed;
+#   * an unresolvable built-from (shallow fetch / missing object) falls back
+#     loudly, never to a silent empty selection;
+#   * a built-from that diverged from the PR base is refused loudly (it could
+#     under-select) while the index stays usable from the PR base;
+#   * a PR base that cannot be resolved is reported as unverifiable, never
+#     misreported as a divergence (git exits 128, not 1);
+#   * a PR that REVERTS a commit landed between built-from and base is still
+#     selected: built-from...head is empty there, so the gate must union both
+#     diffs instead of replacing one with the other;
+#   * one trailing LF is normalized, embedded line breaks are rejected.
+# ---------------------------------------------------------------------------
+extract_prov_body() {
+  awk '
+    /# >>> M6-PROV: / { f=1; next }
+    /# <<< M6-PROV/ { exit }
+    f { print }
+  ' "$AFFECTED_YML"
+}
+
+m6prov() {
+  local ok=1 body d out db diff bf base fd head
+  body="$(extract_prov_body)"
+  if [ -z "$body" ]; then fail "M6-PROV could not extract the provenance decision body"; return; fi
+  printf '%s\n' "$body" | bash -n || { echo "  M6-PROV decision body is not valid bash"; ok=0; }
+
+  d="$(newtmp)"; mkdir -p "$d/bin"
+  # The block only runs `git merge-base --is-ancestor <ancestor> <descendant>`:
+  # the ancestor can be missing (shallow fetch) or simply not an ancestor of the
+  # given descendant (diverged lineage), and the descendant (PR base) can itself
+  # be missing - which git reports with 128, not 1.
+  cat > "$d/bin/git" <<'STUB'
+#!/usr/bin/env bash
+if [ "$1" = merge-base ] && [ "$2" = --is-ancestor ]; then
+  [ "$3" = "${STUB_MISSING:-}" ] && exit 128
+  [ "$4" = "${STUB_MISSING_BASE:-}" ] && exit 128
+  [ "$4" = "${STUB_DIVERGED:-}" ] && exit 1
+  exit 0
+fi
+exit 0
+STUB
+  chmod +x "$d/bin/git"
+  bf=1111111111111111111111111111111111111111
+  base=2222222222222222222222222222222222222222
+  run_prov() { # $1=BUILT_FROM $2=missing object $3=diverged from $4=missing PR base
+    : > "$d/github-output"
+    (
+      cd "$d" || exit 1
+      GITHUB_OUTPUT="$d/github-output" BUILT_FROM="$1" PR_BASE_SHA="$base" RUN_ID=777 \
+        STUB_MISSING="$2" STUB_DIVERGED="$3" STUB_MISSING_BASE="${4:-}" PATH="$d/bin:$PATH" \
+        bash -c "$body" > "$d/prov.out" 2>&1
+    )
+    out="$(cat "$d/prov.out")"
+    db="$(sed -n 's/^db=//p' "$d/github-output")"
+    diff="$(sed -n 's/^diff_base=//p' "$d/github-output")"
+  }
+
+  # 1) valid built-from -> used as the diff base, index kept.
+  run_prov "$bf" "" ""
+  [ "$db" = "./idx/root-index.sqlite" ] || { echo "  M6-PROV valid: db='$db'"; ok=0; }
+  [ "$diff" = "$bf" ] || { echo "  M6-PROV valid: diff_base='$diff' (want built-from)"; ok=0; }
+  grep -qF "Diff base: index built-from $bf" <<< "$out" \
+    || { echo "  M6-PROV valid: diff-base choice is not logged"; ok=0; }
+
+  # 2) unresolvable built-from (shallow fetch) -> no baseline, loud fallback.
+  run_prov "$bf" "$bf" ""
+  [ -z "$db" ] || { echo "  M6-PROV unresolvable: db='$db' (want empty -> full suite)"; ok=0; }
+  [ -z "$diff" ] || { echo "  M6-PROV unresolvable: diff_base='$diff' (want empty -> PR base)"; ok=0; }
+  grep -q 'unverifiable provenance' <<< "$out" \
+    || { echo "  M6-PROV unresolvable: fallback is not loud"; ok=0; }
+
+  # 3) diverged lineage: still an ancestor of HEAD, not of the PR base -> the
+  #    index stays usable but the diff base must be the PR base, loudly.
+  run_prov "$bf" "" "$base"
+  [ "$db" = "./idx/root-index.sqlite" ] || { echo "  M6-PROV diverged: db='$db'"; ok=0; }
+  [ -z "$diff" ] || { echo "  M6-PROV diverged: diff_base='$diff' (want empty -> PR base)"; ok=0; }
+  grep -q 'not an ancestor of the PR base' <<< "$out" \
+    || { echo "  M6-PROV diverged: divergence is not logged"; ok=0; }
+
+  # 3b) the PR base object is missing (shallow fetch / bad revision): git exits
+  #     128. That is "cannot verify", never a divergence - keep the index but
+  #     diff from the PR base only and say why.
+  run_prov "$bf" "" "" "$base"
+  [ "$db" = "./idx/root-index.sqlite" ] || { echo "  M6-PROV missing-base: db='$db'"; ok=0; }
+  [ -z "$diff" ] || { echo "  M6-PROV missing-base: diff_base='$diff' (want empty -> PR base)"; ok=0; }
+  grep -q 'cannot verify' <<< "$out" \
+    || { echo "  M6-PROV missing-base: exit 128 is not reported as unverifiable"; ok=0; }
+  grep -q 'diverged baseline lineage' <<< "$out" \
+    && { echo "  M6-PROV missing-base: exit 128 was misreported as a divergence"; ok=0; }
+
+  # 4) exactly one trailing LF is normalized; an embedded line break is a
+  #    malformed artifact and stays rejected (never a synthetic SHA).
+  run_prov "$bf"$'\n' "" ""
+  [ "$diff" = "$bf" ] || { echo "  M6-PROV trailing-LF: diff_base='$diff'"; ok=0; }
+  run_prov "$bf"$'\n'"$base" "" ""
+  [ -z "$db" ] && [ -z "$diff" ] || { echo "  M6-PROV embedded-LF: db='$db' diff_base='$diff'"; ok=0; }
+
+  # 5) non-hex / short value -> no baseline.
+  run_prov deadbeef "" ""
+  [ -z "$db" ] && [ -z "$diff" ] || { echo "  M6-PROV bad-shape: db='$db' diff_base='$diff'"; ok=0; }
+
+  # 6) the decision is consumed by every diff site: both CHANGED/blast diffs
+  #    are the UNION of the effective base and the PR base, affected.sh gets
+  #    both bases, every --base argument is quoted, and no diff starts from a
+  #    single raw base.
+  [ "$(grep -cF 'DIFF_BASE="${DIFF_BASE:-$BASE_SHA}"' "$AFFECTED_YML")" -eq 3 ] \
+    || { echo "  M6-PROV not all three diff sites honor the effective base"; ok=0; }
+  [ "$(grep -cF 'diff_union_files "$HEAD_SHA" "$DIFF_BASE" "$BASE_SHA"' "$AFFECTED_YML")" -eq 2 ] \
+    || { echo "  M6-PROV the CHANGED/blast diffs are not the union of both bases"; ok=0; }
+  [ "$(grep -cF '"$BASE_SHA...$HEAD_SHA"' "$AFFECTED_YML")" -eq 0 ] \
+    || { echo "  M6-PROV a diff still starts from a single raw base"; ok=0; }
+  [ "$(grep -cF -- '--base "$DIFF_BASE"' "$AFFECTED_YML")" -eq 1 ] \
+    || { echo "  M6-PROV affected.sh does not receive the effective base exactly once"; ok=0; }
+  [ "$(grep -cF -- '--union-base "$BASE_SHA"' "$AFFECTED_YML")" -eq 1 ] \
+    || { echo "  M6-PROV affected.sh does not receive the PR base as the union base"; ok=0; }
+  [ "$(grep -cE -- '--(union-)?base[[:space:]]+\$' "$AFFECTED_YML")" -eq 0 ] \
+    || { echo "  M6-PROV an unquoted --base/\$VAR reaches a shell word"; ok=0; }
+
+  # 7) executable: a test changed between the index build and the PR base is
+  #    MISSED by the PR-base diff and CAUGHT by the built-from diff - exactly
+  #    the under-selection MF-16 describes.
+  fd="$(newtmp)"
+  mkdir -p "$fd/tools/test-graph" "$fd/dspace-api/src/main/java/org/dspace/impact" \
+           "$fd/dspace-api/src/test/java/org/dspace/impact"
+  cp "$TG/affected.sh" "$fd/tools/test-graph/affected.sh"
+  cat > "$fd/tools/test-graph/run.sh" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+  chmod +x "$fd/tools/test-graph/run.sh"
+  (
+    cd "$fd" || exit 1
+    git init -q .
+    git config user.email t@t.t; git config user.name t
+    printf 'package org.dspace.impact;\npublic class FooTest {}\n' \
+      > dspace-api/src/test/java/org/dspace/impact/FooTest.java
+    printf 'package org.dspace.impact;\npublic class A {}\n' \
+      > dspace-api/src/main/java/org/dspace/impact/A.java
+    git add -A && git commit -qm 'index build'
+    printf 'package org.dspace.impact;\npublic class FooTest { int x; }\n' \
+      > dspace-api/src/test/java/org/dspace/impact/FooTest.java
+    git add -A && git commit -qm 'base: test changed after the index build'
+    printf 'package org.dspace.impact;\npublic class A { int y; }\n' \
+      > dspace-api/src/main/java/org/dspace/impact/A.java
+    git add -A && git commit -qm 'pr: main class changed'
+  ) || { fail "M6-PROV selection fixture crashed"; return; }
+  bf="$(git -C "$fd" rev-parse HEAD~2)"
+  base="$(git -C "$fd" rev-parse HEAD~1)"
+  head="$(git -C "$fd" rev-parse HEAD)"
+  ( cd "$fd" && bash tools/test-graph/affected.sh --db /dev/null --base "$base" --head "$head" \
+      --out "$fd/out-base" ) >/dev/null 2>&1
+  ( cd "$fd" && bash tools/test-graph/affected.sh --db /dev/null --base "$bf" --head "$head" \
+      --out "$fd/out-bf" ) >/dev/null 2>&1
+  [ -f "$fd/out-base/ut.csv" ] || { echo "  M6-PROV PR-base selection produced no ut.csv"; ok=0; }
+  [ -f "$fd/out-bf/ut.csv" ] || { echo "  M6-PROV built-from selection produced no ut.csv"; ok=0; }
+  if [ -s "$fd/out-base/ut.csv" ]; then
+    echo "  M6-PROV PR-base diff unexpectedly selected $(cat "$fd/out-base/ut.csv")"; ok=0
+  fi
+  grep -qxF FooTest "$fd/out-bf/ut.csv" 2>/dev/null \
+    || { echo "  M6-PROV built-from diff missed the test changed after the index build"; ok=0; }
+
+  # 8) executable: the PR REVERTS a commit landed between the index build and
+  #    the PR base. built-from...head is then EMPTY while base...head lists the
+  #    file, so diffing from built-from alone silently selects nothing. The
+  #    union of both ranges must still select the reverted test.
+  fd="$(newtmp)"
+  mkdir -p "$fd/tools/test-graph" "$fd/dspace-api/src/test/java/org/dspace/impact"
+  cp "$TG/affected.sh" "$fd/tools/test-graph/affected.sh"
+  cat > "$fd/tools/test-graph/run.sh" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+  chmod +x "$fd/tools/test-graph/run.sh"
+  (
+    cd "$fd" || exit 1
+    git init -q .
+    git config user.email t@t.t; git config user.name t
+    printf 'package org.dspace.impact;\npublic class FooTest {}\n' \
+      > dspace-api/src/test/java/org/dspace/impact/FooTest.java
+    git add -A && git commit -qm 'index build (v1)'
+    printf 'package org.dspace.impact;\npublic class FooTest { int x; }\n' \
+      > dspace-api/src/test/java/org/dspace/impact/FooTest.java
+    git add -A && git commit -qm 'base: commit after the index build'
+    printf 'package org.dspace.impact;\npublic class FooTest {}\n' \
+      > dspace-api/src/test/java/org/dspace/impact/FooTest.java
+    git add -A && git commit -qm 'pr: revert of the base commit'
+  ) || { fail "M6-PROV revert fixture crashed"; return; }
+  bf="$(git -C "$fd" rev-parse HEAD~2)"
+  base="$(git -C "$fd" rev-parse HEAD~1)"
+  head="$(git -C "$fd" rev-parse HEAD)"
+  [ -z "$(git -C "$fd" diff --name-only "$bf...$head")" ] \
+    || { echo "  M6-PROV revert fixture: built-from...head is not empty"; ok=0; }
+  grep -qxF 'dspace-api/src/test/java/org/dspace/impact/FooTest.java' \
+    <<< "$(git -C "$fd" diff --name-only "$base...$head")" \
+    || { echo "  M6-PROV revert fixture: base...head does not list the reverted file"; ok=0; }
+  ( cd "$fd" && bash tools/test-graph/affected.sh --db /dev/null --base "$bf" --head "$head" \
+      --out "$fd/out-bf-only" ) >/dev/null 2>&1
+  ( cd "$fd" && bash tools/test-graph/affected.sh --db /dev/null --base "$bf" --union-base "$base" \
+      --head "$head" --out "$fd/out-union" ) >/dev/null 2>&1
+  if [ -s "$fd/out-bf-only/ut.csv" ]; then
+    echo "  M6-PROV revert fixture: built-from-only diff selected $(cat "$fd/out-bf-only/ut.csv") (expected the under-selection)"; ok=0
+  fi
+  grep -qxF FooTest "$fd/out-union/ut.csv" 2>/dev/null \
+    || { echo "  M6-PROV revert fixture: the union missed the reverted test"; ok=0; }
+  # The workflow's CHANGED/blast list comes from this shared helper: it must
+  # expose the reverted path too, or the blast/module arms narrow as before.
+  got="$( cd "$fd" && . "$TG/pipeline-lib.sh" && diff_union_files "$head" "$bf" "$base" )" \
+    || got="__diff_union_files_failed__"
+  grep -qxF 'dspace-api/src/test/java/org/dspace/impact/FooTest.java' <<< "$got" \
+    || { echo "  M6-PROV revert fixture: diff_union_files did not include the reverted file"; ok=0; }
+
+  if [ "$ok" -eq 1 ]; then pass "M6-PROV diff base follows built-from, unioned with the PR base"
+  else fail "M6-PROV provenance"; fi
+}
+
 f3
 f5
 f6
@@ -913,6 +1139,7 @@ s10
 s9
 ac01
 ac02
+m6prov
 r0( ) {
   local tg="$TG/TestGraph.java" af="$TG/affected.sh"
   local m="$ROOT/.github/workflows/merge-patch.yml" t="$AFFECTED_YML" ok=1
