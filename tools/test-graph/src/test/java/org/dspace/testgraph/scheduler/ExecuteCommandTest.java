@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.sql.DriverManager;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -533,6 +534,74 @@ class ExecuteCommandTest {
     }
 
     @Test
+    void interruptedRunPublishesNoPartialJsonAndTheRetryCompletes() throws Exception {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        Path historyFile = tmp.resolve("history.db");
+        seedHistory(historyFile, "dspace-api", "org.dspace.a.ATest", ExecutionState.DONE, 100L);
+        seedHistory(historyFile, "dspace-server-webapp",
+                "org.dspace.app.rest.ItemRestIT", ExecutionState.DONE, 100L);
+
+        // First attempt: the runner interrupts the thread after the first group,
+        // as a cancelled CI run would.
+        FakeTestRunner interrupted = new FakeTestRunner();
+        interrupted.onRun = task -> {
+            if (task.identities().stream()
+                    .anyMatch(identity -> identity.testClass().contains("ItemRestIT"))) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        Cli first;
+        try {
+            first = run(interrupted,
+                    "--history", historyFile.toString(),
+                    "--retention", "20,30",
+                    "--plan", plan.toString(),
+                    "--results", results.toString(),
+                    "--metrics", metrics.toString(),
+                    "--universe", "4");
+        } finally {
+            // A retry driver clears the flag the cancelled attempt left set.
+            Thread.interrupted();
+        }
+
+        assertEquals(ExecuteCommand.EXIT_EXECUTION_FAILED, first.rc(), first.err());
+        assertEquals(1, interrupted.tasks.size(), "no group is dispatched after the interrupt");
+        // No partial JSON: both files are complete and parseable, and every
+        // selected identity has a terminal verdict (never a truncated array).
+        List<ExecuteCommand.ExecutionResultRow> firstRows =
+                ExecuteCommand.parseResults(Files.readString(results));
+        assertEquals(2, firstRows.size(), "the interrupted attempt reports every selected identity");
+        assertTrue(firstRows.stream().allMatch(row -> row.state().isTerminal()));
+        ExecuteCommand.ExecutionResultRow unexecuted = firstRows.stream()
+                .filter(row -> row.testClass().contains("ATest"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(ExecutionState.FAILED, unexecuted.state(), "a test that never ran is not green");
+        MetricsReport.fromJson(Files.readString(metrics)); // metrics JSON is complete too
+
+        // Retry to the SAME output paths: it must replace the interrupted
+        // attempt with a complete, all-DONE result.
+        FakeTestRunner retry = new FakeTestRunner();
+        Cli second = run(retry,
+                "--history", historyFile.toString(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "4");
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, second.rc(), second.err());
+        assertEquals(2, retry.tasks.size(), "the retry executes every group again");
+        List<ExecuteCommand.ExecutionResultRow> retryRows =
+                ExecuteCommand.parseResults(Files.readString(results));
+        assertEquals(2, retryRows.size());
+        assertTrue(retryRows.stream().allMatch(row -> row.state() == ExecutionState.DONE),
+                "the retry must leave no FAILED row from the interrupted attempt");
+        assertEquals(2, MetricsReport.fromJson(Files.readString(metrics)).executedTests());
+    }
+
+    @Test
     void firstFeedbackDurationFollowsResultOrderNotPlanOrder() throws IOException {
         // Wave 1 lists the slow test first; the executor returns identities in
         // its deterministic order, which is the completion order observed here.
@@ -871,6 +940,122 @@ class ExecuteCommandTest {
                 List.of("dspace-server-webapp", "dspace-api"),
                 runner.tasks.stream().map(task -> task.command().get(3)).toList(),
                 "the faster, riskier group must be dispatched first");
+    }
+
+    @Test
+    void historyRecordsThisRunAndTheNextRunRanksByIt() throws Exception {
+        Path plan = write("priority-plan.json", PRIORITY_PLAN_JSON);
+        Path historyFile = tmp.resolve("history.db");
+
+        // First run: no history yet, so plan order. The slow clean test passes,
+        // the fast one fails - exactly the signal the ranking should learn.
+        FakeTestRunner first = new FakeTestRunner();
+        first.behavior = task -> task.identities().stream()
+                .map(identity -> identity.testClass().contains("SlowCleanTest")
+                        ? TestExecutionResult.done(identity, 5000L)
+                        : TestExecutionResult.failed(identity, 7, 1000L, "boom"))
+                .toList();
+        Cli firstCli = run(first,
+                "--plan", plan.toString(),
+                "--results", tmp.resolve("results.json").toString(),
+                "--metrics", tmp.resolve("metrics.json").toString(),
+                "--universe", "2",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_EXECUTION_FAILED, firstCli.rc(), firstCli.err());
+        try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
+            List<TestExecution> slow =
+                    history.executions("dspace-api", "org.dspace.a.SlowCleanTest");
+            assertEquals(1, slow.size(), "the executed identity must be recorded");
+            assertEquals(ExecutionState.DONE, slow.get(0).status());
+            assertEquals(5000L, slow.get(0).durationMs());
+            List<TestExecution> fast =
+                    history.executions("dspace-server-webapp", "org.dspace.b.FastFailingTest");
+            assertEquals(1, fast.size(), "the failed identity must be recorded too");
+            assertEquals(ExecutionState.FAILED, fast.get(0).status());
+        }
+
+        // Second run on the same store: the recorded failure/duration flips the
+        // dispatch order even though the plan is unchanged.
+        FakeTestRunner second = new FakeTestRunner();
+        Cli secondCli = run(second,
+                "--plan", plan.toString(),
+                "--results", tmp.resolve("results.json").toString(),
+                "--metrics", tmp.resolve("metrics.json").toString(),
+                "--universe", "2",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, secondCli.rc(), secondCli.err());
+        assertEquals(
+                List.of("dspace-server-webapp", "dspace-api"),
+                second.tasks.stream().map(task -> task.command().get(3)).toList(),
+                "the next run must rank by the history the previous one recorded");
+    }
+
+    @Test
+    void unusableHistoryIsAWarningNotAGate() throws Exception {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        Path historyDir = Files.createDirectories(tmp.resolve("history"));
+        Path historyFile = historyDir.resolve("test-history.db");
+        Files.writeString(historyFile, "this is not a sqlite database");
+
+        Cli cli = run(new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "4",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(),
+                "history is an optimization: an unusable store must not fail the gate");
+        assertTrue(cli.err().contains("ignoring unusable test history"), cli.err());
+        assertTrue(Files.exists(tmp.resolve("history-unusable/test-history.db.unusable")),
+                "the unusable store must be kept as a backup outside the uploaded directory");
+        try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
+            assertEquals(1, history.executions("dspace-api", "org.dspace.a.ATest").size(),
+                    "a fresh store bootstraps and records this run");
+        }
+        // The uploaded directory is `history/`: it must contain the store only,
+        // never the backup (or every run would re-download and re-upload it).
+        try (var files = Files.list(historyDir)) {
+            assertEquals(
+                    List.of("test-history.db"),
+                    files.map(file -> file.getFileName().toString()).sorted().toList(),
+                    "the uploaded history directory must stay clean");
+        }
+    }
+
+    @Test
+    void historyWriteFailureIsAWarningNotAGate() throws Exception {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        Path historyFile = tmp.resolve("history.db");
+        try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
+            // schema only: the store opens and reads fine
+        }
+        // Poison writes at save() time: a valid store whose next INSERT fails.
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + historyFile);
+                var statement = connection.createStatement()) {
+            statement.execute("CREATE TRIGGER fail_history_save BEFORE INSERT ON test_execution "
+                    + "BEGIN SELECT RAISE(ABORT, 'injected write failure'); END");
+        }
+
+        Cli cli = run(new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "4",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(),
+                "a history write failure must not fail the gate: " + cli.err());
+        assertTrue(cli.err().contains("test history not updated"), cli.err());
+        assertEquals(2, ExecuteCommand.parseResults(Files.readString(results)).size(),
+                "the run verdicts are still published");
+        assertTrue(Files.exists(tmp.resolve("metrics.json")), "metrics are still published");
     }
 
     @Test

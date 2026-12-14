@@ -34,6 +34,17 @@ permissions:
   contents: read   # checkout + read PR metadata
   actions: read    # download the impact-index artifact from another workflow run
 
+# One plan consumer per pull request: a new push supersedes the pending run
+# instead of two executions racing on the same test-history artifact.
+# cancel-in-progress stays false on purpose: always() uploads do run on
+# cancellation, but they would publish whatever the killed run left behind
+# (a half-written results pair, an open history store), while the newest
+# queued run supersedes the old one anyway. GitHub keeps at most one running
+# and one pending run per group, so the pending one is always the newest.
+concurrency:
+  group: test-affected-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 jobs:
   affected-tests:
     runs-on: ubuntu-latest
@@ -283,6 +294,11 @@ jobs:
       # and the upload step).
       - name: Generate execution plan
         if: env.TEST_GRAPH_PLAN == 'true'
+        # Bounds the plan build (Maven package + classpath) and PlanCommand: a
+        # hung Maven must not eat the 360-minute job budget. The plan-path caps
+        # sum to 175 minutes (15 + 150 + 5 + 5), leaving the rest to the legacy
+        # run and the always() uploads.
+        timeout-minutes: 15
         env:
           DB: ${{ steps.baseline.outputs.db }}
           BASELINE_FOUND: ${{ steps.affected.outputs.baseline_found }}
@@ -581,6 +597,56 @@ jobs:
           fi
           # <<< S4: per-named-class report assertion
 
+      # ---- 4b. persisted execution history (M3, MF-19) ----
+      # The history SQLite file travels as the `test-history` artifact of this
+      # same workflow: the newest one is downloaded before the plan consumer and
+      # uploaded again after the run. Absence is normal (first run, expired
+      # artifact, fork without access) and never fails the job: the step is
+      # continue-on-error, a real gh failure is warned about (never disguised as
+      # "no history"), and the consumer bootstraps a fresh store when none
+      # exists. The whole directory is kept because SQLite may leave a
+      # journal/wal sidecar next to the database after a hard cancellation.
+      - name: Download test history
+        if: env.TEST_GRAPH_PLAN == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          # Through env, never inline: a branch name is untrusted shell input.
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -u
+          HISTORY_DIR=target/test-graph/history
+          mkdir -p "$HISTORY_DIR"
+          RUN_ID=""
+          # Newest run of this workflow on the PR head branch that actually
+          # carries a test-history artifact. The conclusion is deliberately not
+          # filtered on: a failed run still uploads its history (always()).
+          if ! CANDIDATES="$(gh run list --repo "$GITHUB_REPOSITORY" \
+                --workflow test-affected.yml --branch "$HEAD_BRANCH" \
+                --limit 10 --json databaseId --jq '.[].databaseId')"; then
+            echo "!! gh run list failed (auth/network?); continuing without test history" >&2
+            CANDIDATES=""
+          fi
+          for id in $CANDIDATES; do
+            if ! NAMES="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
+                  --jq '.artifacts[]?.name')"; then
+              echo "!! cannot list artifacts of run $id; skipping it" >&2
+              continue
+            fi
+            if printf '%s\n' "$NAMES" | grep -qx 'test-history'; then
+              RUN_ID="$id"
+              break
+            fi
+          done
+          if [ -z "$RUN_ID" ]; then
+            echo "No test history artifact found; starting from an empty store"
+          elif ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              -n test-history -D "$HISTORY_DIR"; then
+            echo "!! test history download from run $RUN_ID failed; starting from what is on disk" >&2
+          else
+            echo "Test history restored from run $RUN_ID"
+          fi
+
       # ---- 5. execute the plan (M6 consumer, flag-gated) ----
       # Consumes the execution-plan.json produced above: ExecuteCommand reads and
       # validates the plan, dispatches every wave through WaveExecutor with the
@@ -603,11 +669,19 @@ jobs:
       # code is part of the gate. Rollback: TEST_GRAPH_PLAN='false' skips it.
       - name: Execute execution plan
         if: env.TEST_GRAPH_PLAN == 'true'
+        # Bounds a hung plan execution; the job's 360-minute timeout remains the
+        # overall budget shared with the legacy run above, so the plan caps are
+        # kept small (15 + 150 + 5 + 5 = 175) and leave >180 minutes to the
+        # legacy run and to the always() uploads.
+        timeout-minutes: 150
         env:
           DB: ${{ steps.baseline.outputs.db }}
         run: |
           set -euo pipefail
           PLAN_DIR=target/test-graph/plan
+          HISTORY_DIR=target/test-graph/history
+          HISTORY_FILE="$HISTORY_DIR/test-history.db"
+          mkdir -p "$HISTORY_DIR"
           mvn -B -q -f tools/test-graph/pom.xml -Dmaven.test.skip=true package
           mvn -B -q -f tools/test-graph/pom.xml dependency:build-classpath \
             -Dmdep.includeScope=runtime \
@@ -625,13 +699,21 @@ jobs:
                 exit 1 ;;
             esac
           fi
+          # History is an optimization, never a requirement: the store is
+          # opened (and created on the first run) here, ExecuteCommand records
+          # this run's verdicts into it and retention keeps it bounded - the
+          # last 20 executions per test, nothing older than 30 days. The path is
+          # fixed so the upload step below knows what to publish even when the
+          # store did not exist before this run.
+          HISTORY_ARGS=(--history "$HISTORY_FILE" --retention 20,30)
           java -cp "tools/test-graph/target/classes:$(cat "$PLAN_DIR/classpath.txt")" \
             org.dspace.testgraph.scheduler.ExecuteCommand \
             --plan "$PLAN_DIR/execution-plan.json" \
             --results "$PLAN_DIR/execution-results.json" \
             --metrics "$PLAN_DIR/execution-metrics.json" \
             --repo-root "$PWD" \
-            --universe "$UNIVERSE"
+            --universe "$UNIVERSE" \
+            "${HISTORY_ARGS[@]}"
 
       # always() so the results/metrics of a failed run are still published;
       # this step only uploads files and never runs tests, so it cannot mask
@@ -647,6 +729,22 @@ jobs:
             target/test-graph/plan/execution-metrics.json
           if-no-files-found: warn
           retention-days: 14
+
+      # Persists the history for the next run on this PR branch. always() (and a
+      # known path) so the very first run bootstraps the artifact: there is no
+      # prior file to gate on. Uploaded only behind the plan flag, never a gate
+      # (continue-on-error), and if-no-files-found keeps a flag-off or fully
+      # failed run from turning the upload red.
+      - name: Upload test history
+        if: always() && env.TEST_GRAPH_PLAN == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: test-history
+          path: target/test-graph/history
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Summarize
         if: always()
