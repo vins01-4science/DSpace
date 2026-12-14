@@ -109,11 +109,15 @@ jobs:
           # a decide-only run and a run that could not measure upload nothing
           # under that name and spend no budget. The concurrency group
           # serializes runs, so the previous run's artifact exists here.
+          # Every page is followed: the count must not stop at the first 100.
+          # A repository retention cap below the report's 90 days expires old
+          # reports early and undercounts the month, so the cap would be soft.
           MONTH_START="$(date -u +%Y-%m-01)"
-          COUNT="$(gh api \
+          # --paginate applies --jq per page: sum the page counts.
+          COUNT="$(gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/artifacts?name=shadow-validation-report&per_page=100" \
             --jq "[.artifacts[] | select(.expired == false and .created_at >= \"${MONTH_START}T00:00:00Z\")] | length" \
-            2>/dev/null || true)"
+            2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
           case "$COUNT" in
             ''|*[!0-9]*) COUNT=0 ;;
           esac
@@ -187,10 +191,16 @@ jobs:
           case ",${PR_LABELS}," in
             *,shadow,*) LABELED=true ;;
           esac
-          NUMBER="${PR_NUMBER:-0}"
-          case "$NUMBER" in
-            ''|*[!0-9]*) NUMBER=0 ;;
+          # An unresolved PR must never be sampled as PR 0: 0 % 100 < 10 would
+          # otherwise replay a phantom PR.
+          case "${PR_NUMBER:-}" in
+            ''|*[!0-9]*)
+              echo "no pull request resolved for this run: replay skipped" >&2
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
           esac
+          NUMBER="$PR_NUMBER"
           SAMPLED=false
           if [ $((NUMBER % 100)) -lt "$SAMPLE_RATE" ]; then
             SAMPLED=true
@@ -236,6 +246,9 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ needs.decide.outputs.head_sha }}
+          # The read-only token must not stay reachable in .git/config for
+          # the PR code this job checks out and executes.
+          persist-credentials: false
 
       - name: Install JDK 21
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
@@ -262,10 +275,12 @@ jobs:
           # label path there is no run id, so resolve the run for the head.
           RUN_ID="${WORKFLOW_RUN_ID:-}"
           if [ -z "$RUN_ID" ]; then
+            # Only a completed run has final artifacts: an in-progress run
+            # would race the manual path exactly like the old trigger did.
             RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" \
               --workflow test-affected.yml --commit "$HEAD_SHA" --limit 20 \
-              --json databaseId,headSha \
-              --jq "[.[] | select(.headSha == \"$HEAD_SHA\")][0].databaseId" \
+              --json databaseId,headSha,status \
+              --jq "[.[] | select(.headSha == \"$HEAD_SHA\" and .status == \"completed\")][0].databaseId" \
               2>/dev/null || true)"
           fi
           if [ -n "$RUN_ID" ]; then
@@ -422,7 +437,8 @@ jobs:
             target/test-graph/selective/execution-plan.json
           if-no-files-found: warn
           # The monthly budget counts these artifacts: they must outlive the
-          # month they were created in (the repository default is 90 days).
+          # month they were created in (the repository default is 90 days; a
+          # lower repository cap undercounts the budget, see the budget step).
           retention-days: 90
 
       # A run that could not measure keeps its evidence under a DIFFERENT

@@ -45,6 +45,34 @@ if [ ! -f "$TA" ]; then
   exit 1
 fi
 
+FAIL=0
+pass() { echo "PASS: $1"; }
+fail() { echo "FAIL: $1"; FAIL=1; }
+
+# The decision body is executed for an unresolved PR: an empty PR number must
+# not fall back to 0 and be sampled (0 % 100 < 10 would replay "PR 0").
+D="$(mktemp -d)"
+trap 'rm -rf "$D"' EXIT
+awk '
+  /# >>> SHADOW: decision body/ { f=1; next }
+  /# <<< SHADOW: decision body/ { exit }
+  f { print }
+' "$WF" | sed 's/^          //' > "$D/decision.sh"
+
+decide() { # $1=PR number
+  : > "$D/out"
+  PR_NUMBER="$1" PR_LABELS='' SAMPLE_RATE=10 FORCE_SHADOW=false \
+    SHADOW_RUNS_THIS_MONTH=0 SHADOW_MONTHLY_CAP=20 \
+    GITHUB_OUTPUT="$D/out" bash "$D/decision.sh" >/dev/null 2>&1
+  cat "$D/out"
+}
+[ "$(decide '')" = "run=false" ] \
+  && pass "an unresolved PR is not sampled as PR 0" \
+  || fail "an unresolved PR is not sampled as PR 0"
+[ "$(decide 105)" = "run=true" ] \
+  && pass "a resolved sampled PR still replays" \
+  || fail "a resolved sampled PR still replays"
+
 python3 - "$WF" "$TA" <<'PY'
 import re
 import sys
@@ -136,6 +164,10 @@ check(checkout is not None
       and "needs.decide.outputs.head_sha" in str((checkout.get("with") or {}).get("ref", "")),
       "checkout uses the resolved head SHA",
       str((checkout or {}).get("with")))
+check(checkout is not None
+      and (checkout.get("with") or {}).get("persist-credentials") is False,
+      "checkout does not leave the read-only token in .git/config",
+      str((checkout or {}).get("with")))
 
 # --- 4. artifact names match Test Affected -----------------------------------
 download = next((s for s in steps
@@ -147,6 +179,8 @@ check("needs.decide.outputs.head_sha" in str(denv2.get("HEAD_SHA", "")),
       "the download targets the resolved head SHA", str(denv2.get("HEAD_SHA")))
 check("needs.decide.outputs.run_id" in str(denv2.get("WORKFLOW_RUN_ID", "")),
       "the download targets the completed Test Affected run", str(denv2.get("WORKFLOW_RUN_ID")))
+check(re.search(r'\.status == \\?"completed\\?"', drun) is not None,
+      "the manual path only reuses a completed Test Affected run")
 check("-n execution-results" in drun,
       "the results artifact downloaded is the one Test Affected uploads")
 check("-n execution-plan" in drun,
@@ -197,6 +231,8 @@ check("GH_TOKEN" in ((budget or {}).get("env") or {}),
 brun = (budget or {}).get("run") or ""
 check("actions/artifacts" in brun and "shadow-validation-report" in brun,
       "the budget counts published reports, not decide-only runs")
+check("--paginate" in brun,
+      "the artifact query follows every page (no undercount past 100 reports)")
 check("expired == false" in brun,
       "expired report artifacts are not charged to the budget")
 
@@ -230,7 +266,7 @@ check("github.event.label.name == 'shadow'" in str(decide.get("if") or ""),
 check(not re.search(r"workflow_run\.conclusion\s*==", text),
       "a failed Test Affected run still triggers the replay (the artifacts decide)")
 
-# --- 7. report publication and the not-measured path -------------------------
+# --- 8. not-measured path and the report command -----------------------------
 not_measured = next((s for s in steps
                      if s.get("name") == "Mark the run as not measured"), None)
 check(not_measured is not None and "exit 1" in ((not_measured.get("run") or "")),
@@ -247,3 +283,6 @@ if failures:
     sys.exit(1)
 print("PASS: all shadow workflow checks")
 PY
+python_rc=$?
+[ "$python_rc" -eq 0 ] || FAIL=1
+exit "$FAIL"
