@@ -26,7 +26,7 @@ import org.mockito.Mockito;
 public class CollectionAdministratorsRequestItemStrategyTest {
     // Throwaway probe (2026-12-14): exercises the selective test pipeline
     // end to end (plan generation, plan consumer, shadow validation).
-    // Do not merge.
+    // Do not merge. Round 2 after Actions was re-enabled.
     private static final String NAME = "John Q. Public";
     private static final String EMAIL = "jqpublic@example.com";
 
