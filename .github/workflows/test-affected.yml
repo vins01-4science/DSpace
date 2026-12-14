@@ -41,14 +41,16 @@ jobs:
     env:
       MAVEN_OPTS: "-Xmx2048M"
       GH_TOKEN: ${{ github.token }}
-      # M6 rollout flag (default OFF). When 'true' the job additionally builds
-      # an ExecutionPlan artifact from the SAME selection the legacy arms run,
-      # then executes that plan through ExecuteCommand (a second run of the same
-      # selection, gated by its exit code). The legacy arms still decide the
-      # selection and stay authoritative: a legacy failure skips the plan run.
-      # ROLLBACK = set this back to 'false'
-      # (or delete the flag-gated steps): the legacy path is untouched.
-      TEST_GRAPH_PLAN: 'false'
+      # M6 rollout flag (default OFF). Read from the repository variable so
+      # rollout/rollback needs no workflow change: TEST_GRAPH_PLAN=true enables
+      # the plan path, unset/false keeps the legacy path only. When 'true' the
+      # job additionally builds an ExecutionPlan artifact from the SAME
+      # selection the legacy arms run, then executes that plan through
+      # ExecuteCommand (a second run of the same selection, gated by its exit
+      # code). The legacy arms still decide the selection and stay
+      # authoritative: a legacy failure skips the plan run.
+      # ROLLBACK = set the repository variable to 'false' (or delete it).
+      TEST_GRAPH_PLAN: ${{ vars.TEST_GRAPH_PLAN || 'false' }}
     steps:
       - name: Checkout PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -665,7 +665,8 @@ STUB
 import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 job = doc['jobs']['affected-tests']
-assert (job.get('env') or {}).get('TEST_GRAPH_PLAN') == 'false', 'flag default must be false'
+assert (job.get('env') or {}).get('TEST_GRAPH_PLAN') == "${{ vars.TEST_GRAPH_PLAN || 'false' }}", \
+    'flag must default to false via the repository variable'
 steps = job['steps']
 names = [s.get('name') for s in steps]
 def dump(step):
@@ -728,7 +729,7 @@ assert 'execution-results.json' in paths and 'execution-metrics.json' in paths
 PY
   else
     echo "  AC01 YAML gating probe skipped (python3 absent)"
-    grep -qF "TEST_GRAPH_PLAN: 'false'" "$AFFECTED_YML" \
+    grep -qE 'TEST_GRAPH_PLAN: .*vars\.TEST_GRAPH_PLAN.*false' "$AFFECTED_YML" \
       || { echo "  AC01 flag default missing"; ok=0; }
     [ "$(grep -cF "if: env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML")" -eq 3 ] \
       || { echo "  AC01 plan steps are not exactly the three plain flag-gated ones"; ok=0; }
