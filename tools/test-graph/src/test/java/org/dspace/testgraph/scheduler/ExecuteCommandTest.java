@@ -15,6 +15,14 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
@@ -29,6 +37,9 @@ class ExecuteCommandTest {
 
     private static final String INDEX_VERSION =
             "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /** Upper bound for cross-thread waits: latches and barriers, never sleeps. */
+    private static final long TIMEOUT_SECONDS = 10;
 
     /** Two waves, deliberately not in identity order (webapp first, api second). */
     private static final String PLAN_JSON = """
@@ -550,6 +561,259 @@ class ExecuteCommandTest {
         assertEquals(7L, report.firstFeedbackDuration(),
                 "first feedback is the first completed result, not the first plan row");
         assertEquals(107L, report.executionDuration());
+    }
+
+    /** One wave with two integration groups in different modules. */
+    private static final String TWO_IT_GROUPS_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.AIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    /** One wave with two unit groups in different modules. */
+    private static final String TWO_UNIT_GROUPS_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.ATest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BTest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    /** Two waves, integration first: with no unit capacity the IT wave would run first. */
+    private static final String IT_THEN_UNIT_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.AIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]},
+               {"id":2,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BTest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    /** Two waves, unit first: with no integration capacity the UT wave would run first. */
+    private static final String UNIT_THEN_IT_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.ATest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]},
+               {"id":2,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    /**
+     * Runner that records per-group intervals and makes concurrently running
+     * groups meet at a barrier. A serialized run lets the barrier time out, so
+     * {@link #overlapped} stays false; a concurrent run trips it.
+     */
+    private static final class RecordingRunner implements TestRunner {
+
+        private final CyclicBarrier barrier;
+        private final AtomicInteger active = new AtomicInteger();
+        private final AtomicInteger maxActive = new AtomicInteger();
+        private final AtomicBoolean overlapped = new AtomicBoolean();
+        private final Map<String, long[]> intervals = new ConcurrentHashMap<>();
+
+        RecordingRunner(int parties) {
+            this.barrier = new CyclicBarrier(parties);
+        }
+
+        @Override
+        public List<TestExecutionResult> run(TestExecutionTask task) {
+            long start = System.nanoTime();
+            int now = active.incrementAndGet();
+            maxActive.accumulateAndGet(now, Math::max);
+            try {
+                barrier.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                overlapped.set(true);
+            } catch (TimeoutException | BrokenBarrierException ignored) {
+                // Serialized: the other group cannot reach the barrier.
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                active.decrementAndGet();
+                intervals.put(
+                        task.identity().module(),
+                        new long[] {start, System.nanoTime()});
+            }
+            return task.identities().stream()
+                    .map(identity -> TestExecutionResult.done(identity, 1L))
+                    .toList();
+        }
+    }
+
+    private static String[] withOptions(String[] base, String... options) {
+        String[] merged = new String[base.length + options.length];
+        System.arraycopy(options, 0, merged, 0, options.length);
+        System.arraycopy(base, 0, merged, options.length, base.length);
+        return merged;
+    }
+
+    private static void assertNoOverlap(Map<String, long[]> intervals, String first, String second) {
+        long[] left = intervals.get(first);
+        long[] right = intervals.get(second);
+        assertTrue(left != null && right != null, intervals.toString());
+        assertTrue(left[1] <= right[0] || right[1] <= left[0],
+                "execution intervals must not overlap: " + intervals);
+    }
+
+    @Test
+    void workersOptionSerializesIntegrationGroupsSharingADatabase() throws IOException {
+        Path plan = write("plan.json", TWO_IT_GROUPS_PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        // Integration capacity 2: only the resource locks can serialize the
+        // two IT groups (they share the production external services).
+        RecordingRunner runner = new RecordingRunner(2);
+
+        Cli cli = run(runner, withOptions(
+                args(plan, results, metrics), "--workers", "2", "--it-workers", "2"));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertFalse(runner.overlapped.get(), "two IT groups must never run at the same time");
+        assertEquals(1, runner.maxActive.get());
+        assertNoOverlap(runner.intervals, "dspace-api", "dspace-server-webapp");
+    }
+
+    @Test
+    void workersOptionRunsUnitGroupsInParallel() throws IOException {
+        Path plan = write("plan.json", TWO_UNIT_GROUPS_PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        // Three workers, one reserved for integration: two unit workers.
+        RecordingRunner runner = new RecordingRunner(2);
+
+        Cli cli = run(runner, withOptions(
+                args(plan, results, metrics), "--workers", "3", "--it-workers", "1"));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertTrue(runner.overlapped.get(), "two unit groups must run at the same time");
+        assertEquals(2, runner.maxActive.get());
+    }
+
+    @Test
+    void withoutWorkersOptionExecutionStaysSequential() throws IOException {
+        Path plan = write("plan.json", TWO_UNIT_GROUPS_PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        RecordingRunner runner = new RecordingRunner(1);
+
+        Cli cli = run(runner, args(plan, results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertEquals(1, runner.maxActive.get(), "the default path must stay sequential");
+        assertEquals(2, ExecuteCommand.parseResults(Files.readString(results)).size());
+    }
+
+    /** One wave with three groups: two unit modules and one integration module. */
+    private static final String THREE_GROUPS_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.ATest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                 {"module":"dspace-oai","testClass":"org.dspace.oai.OaiIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BTest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    @Test
+    void workersReproduceTheSequentialResultsAndMetrics() throws IOException {
+        Path plan = write("plan.json", THREE_GROUPS_PLAN_JSON);
+        Path sequentialResults = tmp.resolve("sequential-results.json");
+        Path sequentialMetrics = tmp.resolve("sequential-metrics.json");
+        Path firstResults = tmp.resolve("first-results.json");
+        Path firstMetrics = tmp.resolve("first-metrics.json");
+        Path secondResults = tmp.resolve("second-results.json");
+        Path secondMetrics = tmp.resolve("second-metrics.json");
+        TestRunner runner = task -> task.identities().stream()
+                .map(identity -> TestExecutionResult.done(identity, 7L))
+                .toList();
+
+        assertEquals(0, run(runner, args(plan, sequentialResults, sequentialMetrics)).rc());
+        assertEquals(0, run(runner, withOptions(
+                        args(plan, firstResults, firstMetrics),
+                        "--workers", "3", "--it-workers", "1"))
+                .rc());
+        assertEquals(0, run(runner, withOptions(
+                        args(plan, secondResults, secondMetrics),
+                        "--workers", "3", "--it-workers", "1"))
+                .rc());
+
+        String baseline = Files.readString(sequentialResults);
+        assertEquals(baseline, Files.readString(firstResults),
+                "parallel execution must reproduce the sequential result rows");
+        assertEquals(baseline, Files.readString(secondResults));
+        assertEquals(Files.readString(sequentialMetrics), Files.readString(firstMetrics),
+                "parallel execution must reproduce the sequential metrics aggregation");
+        assertEquals(Files.readString(sequentialMetrics), Files.readString(secondMetrics));
+    }
+
+    @Test
+    void aWorkerSplitWithoutTheCapacityAPlanNeedsIsRejectedBeforeExecution() throws IOException {
+        Path itThenUnit = write("it-unit.json", IT_THEN_UNIT_PLAN_JSON);
+        Path unitThenIt = write("unit-it.json", UNIT_THEN_IT_PLAN_JSON);
+        Path out = tmp.resolve("o.json");
+        Path metrics = tmp.resolve("m.json");
+        AtomicInteger executions = new AtomicInteger();
+        TestRunner runner = task -> {
+            executions.incrementAndGet();
+            return task.identities().stream()
+                    .map(identity -> TestExecutionResult.done(identity, 1L))
+                    .toList();
+        };
+
+        // --it-workers == --workers: zero unit capacity.
+        Cli noUnit = run(runner, withOptions(
+                args(itThenUnit, out, metrics), "--workers", "2", "--it-workers", "2"));
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, noUnit.rc());
+        assertTrue(noUnit.err().contains("unit capacity"), noUnit.err());
+        assertEquals(0, executions.get(),
+                "no wave may run before the capacity check, or its results are lost");
+
+        // --it-workers 0: zero integration capacity.
+        executions.set(0);
+        Cli noIntegration = run(runner, withOptions(
+                args(unitThenIt, out, metrics), "--workers", "2", "--it-workers", "0"));
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, noIntegration.rc());
+        assertTrue(noIntegration.err().contains("integration capacity"), noIntegration.err());
+        assertEquals(0, executions.get());
+    }
+
+    @Test
+    void invalidWorkerOptionsReturnInvalidInput() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path out = tmp.resolve("o.json");
+        String[] valid = args(plan, out, out);
+
+        Cli zero = run(new FakeTestRunner(), withOptions(valid, "--workers", "0"));
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, zero.rc());
+        assertTrue(zero.err().contains("--workers must be >= 1"), zero.err());
+
+        Cli negative = run(new FakeTestRunner(), withOptions(valid, "--workers", "-1"));
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, negative.rc());
+        assertTrue(negative.err().contains("--workers must be >= 1"), negative.err());
+
+        Cli overSplit = run(new FakeTestRunner(),
+                withOptions(valid, "--workers", "2", "--it-workers", "3"));
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, overSplit.rc());
+        assertTrue(
+                overSplit.err().contains("--it-workers must not exceed --workers"),
+                overSplit.err());
     }
 
     /** One wave with two groups; history favours the identity that is second in plan order. */

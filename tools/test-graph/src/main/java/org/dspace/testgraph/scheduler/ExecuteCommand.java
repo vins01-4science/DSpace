@@ -78,8 +78,20 @@ import java.util.function.Function;
  * <pre>
  * ExecuteCommand --plan &lt;file&gt; --universe &lt;n&gt; [--results &lt;file&gt;] \
  *                [--metrics &lt;file&gt;] [--repo-root &lt;dir&gt;] [--ground-truth &lt;tp,fp,fn&gt;] \
- *                [--history &lt;file&gt;] [--retention &lt;keep,days&gt;]
+ *                [--history &lt;file&gt;] [--retention &lt;keep,days&gt;] \
+ *                [--workers &lt;n&gt;] [--it-workers &lt;n&gt;]
  * </pre>
+ *
+ * <p><strong>Workers.</strong> The default ({@code --workers 1}) keeps the
+ * sequential executor. With {@code --workers n}, {@code n > 1}, the waves are
+ * dispatched through a {@link WorkerPool} of {@code n} workers and every IT
+ * group is guarded by {@link ResourceLockManager} with the
+ * {@link DSpaceIntegrationResourceResolver} of the repository root: groups that
+ * share a database, a target directory or an external service never overlap.
+ * {@code --it-workers} (default 1) is the integration capacity inside the
+ * pool; the remaining capacity runs unit groups. Keeping the IT default at one
+ * mirrors the DSpace test environment, where integration tests share the test
+ * database; raise it only with container/workspace isolation.</p>
  *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
@@ -127,6 +139,12 @@ public final class ExecuteCommand {
             "  --ground-truth <tp,fp,fn> optional confusion counts for precision/recall",
             "  --history <file>         execution history; orders groups by risk/priority",
             "  --retention <keep,days>  prune --history after the run (both bounds)",
+            "  --workers <n>            parallel workers (default 1 = sequential);",
+            "                           integration groups keep their resource locks",
+            "  --it-workers <n>         integration capacity inside the pool (default 1;",
+            "                           DSpace ITs share the test database); unit capacity",
+            "                           is --workers minus this and must be positive when",
+            "                           the plan has unit tests",
             "  -h, --help               print this help",
             "A repeated option keeps its last value.",
             "Exit codes: 0 every identity DONE (an empty plan exits 0),",
@@ -217,6 +235,8 @@ public final class ExecuteCommand {
             String groundTruth = null;
             String historyFile = null;
             String retention = null;
+            int workers = 1;
+            int itWorkers = 1;
 
             for (int i = 0; i < args.length; i++) {
                 String arg = args[i];
@@ -233,6 +253,8 @@ public final class ExecuteCommand {
                     case "--ground-truth" -> groundTruth = value(args, ++i, arg);
                     case "--history" -> historyFile = value(args, ++i, arg);
                     case "--retention" -> retention = value(args, ++i, arg);
+                    case "--workers" -> workers = positiveInt(value(args, ++i, arg), arg);
+                    case "--it-workers" -> itWorkers = nonNegativeInt(value(args, ++i, arg), arg);
                     default -> throw new IllegalArgumentException(
                             arg.startsWith("--")
                                     ? "unknown option: " + arg
@@ -250,12 +272,18 @@ public final class ExecuteCommand {
             if (retention != null && historyFile == null) {
                 throw new IllegalArgumentException("--retention requires --history");
             }
+            if (itWorkers > workers) {
+                throw new IllegalArgumentException(
+                        "--it-workers must not exceed --workers: "
+                                + itWorkers + " > " + workers);
+            }
             RetentionPolicy retentionPolicy =
                     retention == null ? null : parseRetention(retention);
 
             ExecutionPlan plan = new PlanSerializer()
                     .deserialize(readPlan(Path.of(planFile)));
             new PlanValidator().validate(plan);
+            validateWorkerSplit(plan, workers, itWorkers);
 
             Path root = Path.of(repoRoot).toAbsolutePath().normalize();
             if (!Files.isDirectory(root)) {
@@ -265,10 +293,10 @@ public final class ExecuteCommand {
 
             ExecutionOutcome outcome;
             if (historyFile == null) {
-                outcome = execute(plan, root);
+                outcome = execute(plan, root, workers, itWorkers);
             } else {
                 try (TestHistoryRepository history = openHistory(Path.of(historyFile))) {
-                    outcome = execute(plan, root, history);
+                    outcome = execute(plan, root, history, workers, itWorkers);
                     if (retentionPolicy != null) {
                         retentionPolicy.applyTo(history, Instant.now());
                     }
@@ -322,8 +350,9 @@ public final class ExecuteCommand {
      * Within a wave {@link WaveExecutor} returns results in its deterministic
      * identity order, so that is the finest completion order observable here.</p>
      */
-    private ExecutionOutcome execute(ExecutionPlan plan, Path repoRoot) {
-        return execute(plan, repoRoot, null);
+    private ExecutionOutcome execute(
+            ExecutionPlan plan, Path repoRoot, int workers, int itWorkers) {
+        return execute(plan, repoRoot, null, workers, itWorkers);
     }
 
     /**
@@ -335,8 +364,12 @@ public final class ExecuteCommand {
      * short-circuit the remaining waves.
      */
     private ExecutionOutcome execute(
-            ExecutionPlan plan, Path repoRoot, TestHistorySource history) {
-        WaveExecutor executor = new WaveExecutor(runnerFactory.apply(repoRoot));
+            ExecutionPlan plan,
+            Path repoRoot,
+            TestHistorySource history,
+            int workers,
+            int itWorkers) {
+        WaveExecutor executor = executorFor(repoRoot, workers, itWorkers);
         SpeculativeScheduler scheduler = history == null
                 ? null
                 : new SpeculativeScheduler(
@@ -381,6 +414,57 @@ public final class ExecuteCommand {
         }
         return new ExecutionOutcome(
                 List.copyOf(planOrder), List.copyOf(completion.values()));
+    }
+
+    /**
+     * Rejects a worker split that cannot serve the plan before anything runs.
+     * {@link WaveExecutor} validates capacities per wave, which is too late:
+     * an earlier wave would already have executed and its results would be
+     * discarded by the exit-2 path. The check is skipped for the sequential
+     * default, where no pool capacity exists.
+     */
+    private static void validateWorkerSplit(ExecutionPlan plan, int workers, int itWorkers) {
+        if (workers == 1) {
+            return;
+        }
+        if (workers - itWorkers == 0 && needsTestType(plan, TestType.UNIT)) {
+            throw new IllegalArgumentException(
+                    "--it-workers " + itWorkers
+                            + " leaves no unit capacity for a plan with unit tests");
+        }
+        if (itWorkers == 0 && needsTestType(plan, TestType.INTEGRATION)) {
+            throw new IllegalArgumentException(
+                    "--it-workers 0 leaves no integration capacity for a plan with "
+                            + "integration tests");
+        }
+    }
+
+    private static boolean needsTestType(ExecutionPlan plan, TestType testType) {
+        return plan.waves().stream()
+                .flatMap(wave -> wave.candidates().stream())
+                .anyMatch(candidate -> candidate.testType() == testType);
+    }
+
+    /**
+     * Builds the wave executor: the sequential one by default, or a bounded
+     * worker pool carrying the production resource model. The pool uses
+     * {@link DSpaceIntegrationResourceResolver} for the repository root and a
+     * fresh {@link ResourceLockManager}, so integration groups that collide on
+     * a database, a target directory or a shared service are serialized even
+     * when the pool has capacity for both.
+     */
+    private WaveExecutor executorFor(Path repoRoot, int workers, int itWorkers) {
+        TestRunner runner = runnerFactory.apply(repoRoot);
+        if (workers == 1) {
+            return new WaveExecutor(runner);
+        }
+        WorkerPool.Config config =
+                new WorkerPool.Config(workers, workers - itWorkers, itWorkers);
+        return new WaveExecutor(
+                runner,
+                config,
+                new ResourceLockManager(),
+                DSpaceIntegrationResourceResolver.forRepositoryRoot(repoRoot));
     }
 
     /** Results of one execution in both orders the outputs need. */
@@ -574,6 +658,19 @@ public final class ExecuteCommand {
         }
         if (parsed < 0) {
             throw new IllegalArgumentException(option + " must be >= 0: " + value);
+        }
+        return parsed;
+    }
+
+    private static int positiveInt(String value, String option) {
+        final int parsed;
+        try {
+            parsed = Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(option + " must be an integer: " + value);
+        }
+        if (parsed < 1) {
+            throw new IllegalArgumentException(option + " must be >= 1: " + value);
         }
         return parsed;
     }
