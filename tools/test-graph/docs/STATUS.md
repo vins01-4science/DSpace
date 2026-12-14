@@ -30,7 +30,7 @@
 | M3 Historical intelligence | **PARTIAL** | `TestHistoryRepository` (separate SQLite, versioned schema, 22 tests), `FlakyTestAnalyzer`, `RiskScorer`, `PriorityCalculator` (now SPEC §5.3 `Risk/max(duration,min)`), `RiskEnrichmentStage`, `RetentionPolicy`; the scheduler ranks each wave by priority and deprioritizes flaky tests without ever excluding them; `ExecuteCommand --history/--retention` is the production caller. **Missing:** `test-affected.yml` does not pass `--history`; the service-criticality data source is undecided; history survival across the weekly index rebuild is not wired. |
 | M4 Parallel/resource-aware | **PARTIAL** | `WorkerPool`, `ModuleExecutionGroup`, `ResourceDescriptor`, `ResourceLockManager`, `ResourceResolver`, `ReportAggregator` + tests; `WaveExecutor` has pool-dispatch overloads (validating wave capacity up front, optionally injecting locks/resolver) and aggregates Surefire/Failsafe reports through the shared `TestReportLocator`. **Missing:** shared IT resource identification (no production resolver), the IT collision DoD validation (L329), reproducibility under parallelism (L304), `-T`; `ExecuteCommand` uses the sequential dispatch (no pool config) and the scheduler keeps its drain lock deliberately (documented in the class javadoc, `9f09d0a8500`). |
 | M5 Metrics/shadow/replay | **PARTIAL** | All 13 SPEC §11 metrics computed, `RecallStatistics`, `ShadowComparison`, `CorpusManifest`, `ReplayHarness`, `ShadowReportCommand`, `VALIDATION-PROTOCOL.md`, `.github/workflows/shadow-validation.yml` (10% sample, 20 runs/month cap, 360-min timeout, fail-open) + tests. **Missing:** a real corpus execution and measured recall, the M5 DoD (0 unexplained FN, 99% Clopper-Pearson bound). No live shadow run has been made. |
-| M6 CI rollout | **PARTIAL** | `TEST_GRAPH_PLAN` (default `false`), plan generation + artifact upload, AC01/AC02 probes, and the plan consumer: `ExecuteCommand` executes the plan through `WaveExecutor` + `MavenTestRunner`, writes results/metrics JSON atomically and uploads them; the plan path implements the all-runs-execute failure policy (commits `9ca8ab778e8`, `c2bfde9893d`, `c8bbfabe8f0`). **Missing:** live enablement/verification, diff from `built-from` (L410), `gate-integrity` provenance (L409), cancellation/retry validation (L418); the legacy arms still run. |
+| M6 CI rollout | **PARTIAL** | `TEST_GRAPH_PLAN` (default `false`), plan generation + artifact upload, AC01/AC02 probes, and the plan consumer: `ExecuteCommand` executes the plan through `WaveExecutor` + `MavenTestRunner`, writes results/metrics JSON atomically and uploads them; the plan path implements the all-runs-execute failure policy (commits `9ca8ab778e8`, `c2bfde9893d`, `c8bbfabe8f0`). The provenance work landed: diff base is the index `built-from` when verifiable (unioned with the PR base), with loud fallbacks, and `gate-integrity`'s non-role is documented (`21632a5dba0`). **Missing:** live enablement/verification, cancellation/retry validation (L418); the legacy arms still run. |
 
 ## Remaining work vs PLAN/SPEC (2026-12-14)
 
@@ -49,20 +49,15 @@ mapping in `TRACEABILITY.md` §5-§6, findings in `OPEN-FINDINGS.md`.
    validated.** `ResourceResolver` has no production implementation, the plan
    consumer injects no resource locks, and the M4 DoD (L329) has no validation
    suite (PLAN M4 L298, L304, L329; AC08).
-4. **Database migrations are unmapped.** `.sql` is unclassified, so the gate
-   falls back to touched modules or the full reactor (SPEC §8; MF-03; no PLAN
-   task).
-5. **The gate diffs from the PR base, not the index `built-from`.** Provenance
-   is validated for ancestry only (SPEC §13.1-DIFF; PLAN M6 L410; MF-16). The
-   fix is in a separate worktree, not in this tree.
-6. **`gate-integrity` does not validate index provenance.** It only rejects
-   PRs that touch protected paths (SPEC §13.1-TRUST; PLAN M6 L409; MF-18).
-7. **The plan path is not live-verified.** `TEST_GRAPH_PLAN` is default-off and
+4. **Database migrations are mapped conservatively.** `.sql` now forces the
+   full reactor with an explicit reason (user decision 2026-12-14; SPEC §8;
+   MF-03 fixed). No precise migration-to-test mapping exists.
+5. **The plan path is not live-verified.** `TEST_GRAPH_PLAN` is default-off and
    has never run on a real PR; metrics are published only in that path, with
    group-level Maven-process durations rather than per-test durations; M2 fast/
    deep selection and asynchronous analysis orchestration are still missing
    (PLAN M2 L179-L182; MF-02 residual, MF-15).
-8. **Merge-patch and full-suite fallback pickup with a format-v1 baseline are
+6. **Merge-patch and full-suite fallback pickup with a format-v1 baseline are
    unverified** (the selective UT/IT paths are verified; MF-11).
 
 ## Delivered infrastructure
@@ -110,7 +105,7 @@ mapping in `TRACEABILITY.md` §5-§6, findings in `OPEN-FINDINGS.md`.
 | `mvn -f tools/test-graph/pom.xml test` | 525 tests, 0 failures, 0 errors, 0 skipped (39 test classes; run on the merged tree in this pass) |
 | `bash tools/test-graph/tests/run-index-checks.sh` | 167 passed, 0 failed (run inside the full harness below) |
 | `bash tools/test-graph/tests/run-spring-annotation-checks.sh` | 8 passed, 0 failed (run inside the full harness below) |
-| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED (205 PASS lines, 0 FAIL, exit 0; run on the merged tree in this pass) |
+| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED (207 PASS lines, 0 FAIL, exit 0; run on the merged tree in this pass) |
 | `bash tools/test-graph/tests/run-merge-patch-checks.sh` | merge-patch probe: all checks passed (exit 0) |
 
 A concurrent run of the harnesses produced one transient `R2 affected.sh run
@@ -189,8 +184,8 @@ investigated, so run them sequentially).
    replay baseline for recall (M0 L68-L72; MF-05).
 4. Identify shared IT resources, inject a production `ResourceResolver`/locks
    and add an IT collision validation suite (M4 L298/L304/L329; AC08).
-5. Fix the index/gate correctness gaps: map `.sql` migrations and land the
-   `built-from` diff plus `gate-integrity` provenance checks (MF-03/MF-16/MF-18).
+5. Verify merge-patch and full-suite fallback pickup with a format-v1
+   baseline on a throwaway PR (MF-11).
 
 ## Blockers and open risks
 

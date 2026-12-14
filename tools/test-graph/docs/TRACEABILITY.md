@@ -191,7 +191,7 @@ from the other docs; PLAN tasks are cited by `PLAN.md` line number. A DONE row
 | §8-SBT | M0/M1 | **PARTIAL** | `properties=` attribute is not modeled. |
 | §8-DPS | M0/M1 | **PARTIAL** | Deliberate global wildcard, not precise. |
 | §8-CFGCLASS | M0/M1 | **PARTIAL** | No Spring-specific end-to-end selection fixture beyond class literals. |
-| §8-MIG | none (MF-03) | **MISSING** | `.sql` is unclassified; no migration-to-test impact mapping. |
+| §8-MIG | none (MF-03) | **PARTIAL** | `.sql` changes force the full reactor with an explicit reason (conservative mapping, not a migration-to-test mapping). |
 
 ### 5.3 SPEC §9-§11 (concurrency, CI, observability)
 
@@ -236,8 +236,8 @@ from the other docs; PLAN tasks are cited by `PLAN.md` line number. A DONE row
 | §13-QG6 | M0 L70, L72 | **PARTIAL** | Recall baseline and savings target are open. |
 | §13-QG7 | M5 L351 | **PARTIAL** | Shadow workflow exists; no shadow runs. |
 | §13.1-FAIL | M6 L411, M2 L186 | **PARTIAL** | The policy is implemented in the flag-gated plan consumer (`ExecuteCommand`); never exercised live. |
-| §13.1-TRUST | M6 L409 | **PARTIAL** | `gate-integrity` only rejects protected-path PRs; it does not validate index provenance. |
-| §13.1-DIFF | M6 L410 | **PARTIAL** | The PR gate diffs from the PR base SHA, not from the index `built-from`. |
+| §13.1-TRUST | M6 L409 | **PARTIAL** | `gate-integrity` only rejects protected-path PRs; it does not validate index provenance (documented split of responsibility, MF-18). |
+| §13.1-DIFF | M6 L410 | **DONE** | Diff base is the index `built-from` when verifiable and ancestor of the PR base, unioned with the PR base diff; loud fallbacks (`21632a5dba0`). |
 
 ## 6. PLAN milestone coverage
 

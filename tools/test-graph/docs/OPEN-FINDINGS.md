@@ -69,7 +69,13 @@ unverified), `UNVERIFIED`.
   arms `:232-290`; `merge-patch.yml:350-356`). 148 `.sql` files
   under `dspace-api`. No PLAN task covers them.
 - **Owner milestone:** M1 (currently unassigned in PLAN).
-- **Status:** OPEN. Fallback is safe but imprecise.
+- **Resolution (2026-12-14, user decision):** any changed `.sql` file now forces the
+  full reactor. `affected.sh` classifies `*.sql` (case-insensitive) and appends a
+  reason per file to the `force_full` marker; the workflow arms consume it. The
+  local harness covers a `.sql`-only diff, a mixed diff, the `UP.SQL` case and
+  the consumer arm. This is a conservative mapping, not a precise one (a
+  migration still cannot name the tests that exercise the schema).
+- **Status:** **FIXED** (2026-12-14). Residual: full-suite cost on migration PRs.
 
 ### MF-04 — P2: merge-patch header comment contradicts the code and SPEC §10
 
@@ -334,13 +340,20 @@ unverified), `UNVERIFIED`.
   existence, 40-hex shape and ancestry (`:104-124`). SPEC §13.1 requires the
   baseline diff to start from the index's `built-from` commit, with a fallback
   when the shallow fetch cannot resolve it; PLAN M6 L410 is unticked.
-- **Re-checked (2026-12-14, HEAD `a25a9415455`):** unchanged. The provenance
-  fix is being developed in a separate worktree and is **not** in this tree.
+- **Resolution (2026-12-14, commit `21632a5dba0`):** the diff base is the
+  index `built-from` when it is 40-hex and an ancestor of both HEAD and the PR
+  base, **unioned** with the PR base diff (`--union-base`, `diff_union_files`)
+  so a revert between `built-from` and the base cannot narrow the selection.
+  A diverged lineage is logged loudly and falls back to the PR base; an
+  unresolvable `built-from` still fails closed to the full suite. Harness
+  M6-PROV pins the revert scenario (test changed between `built-from` and base:
+  missed by the PR-base diff alone, caught by the union).
 - **Why it matters:** when the index was built from an older commit than the PR
   base, the changes between `built-from` and the base are not analyzed, which
   can under-select tests. Conversely a stale index is silently trusted.
 - **Owner milestone:** M6.
-- **Status:** **OPEN.**
+- **Status:** **FIXED-IN-TREE** (2026-12-14). Residual: `merge-patch.yml` still
+  diffs from `built-from` alone (index maintenance, outside the PR gate).
 
 ### MF-17 — P1: The §13.1 failure policy was not implemented in the gate
 
@@ -368,12 +381,16 @@ unverified), `UNVERIFIED`.
   inline in `test-affected.yml:104-124`; no artifact provenance check exists in
   `gate-integrity`. SPEC §13.1-TRUST; PLAN M6 L409 and the `gate-integrity.yml`
   note in PLAN §9.
-- **Re-checked (2026-12-14, HEAD `a25a9415455`):** unchanged; the provenance
-  stream in a separate worktree has not landed here.
+- **Resolution (2026-12-14, commit `21632a5dba0`):** no duplicated check was
+  added. `gate-integrity.yml` documents that its provenance role is protecting
+  the validating code (`.github/`, `tools/`), while artifact provenance stays
+  inline and run-scoped in `test-affected.yml` (40-hex, ancestry of HEAD and
+  base, union diff). Defense in depth is not added.
 - **Why it matters:** defense in depth: if the inline check regresses, the gate
   that is meant to certify the pipeline does not notice.
 - **Owner milestone:** M6.
-- **Status:** **OPEN.**
+- **Status:** **FIXED (documented, 2026-12-14)**: the split of responsibility is
+  explicit; the residual is the absence of a second, independent check.
 
 ### MF-19 — P2: M3 history and risk scoring did not reach scheduling
 
@@ -466,9 +483,9 @@ modified by this reconciliation; `PLAN.md` changed only in checkbox lines.
 | Artifact-size impact | The format-v1 artifact is 2.78× the legacy size (51.7 vs 18.6 MB); transfer time and quota impact were not measured | Measure upload/download time and confirm the retention policy |
 | Recall / selection-ratio baseline | The replay harness (`ReplayHarness`) and the shadow workflow exist, but no corpus has been executed and no report has been published; the 99% Clopper-Pearson bound (§13-QG5) is therefore unmeasured | Run the registered corpus (`CorpusManifest`), publish the reports and compare against the M0 baseline |
 | Plan-driven execution | `ExecuteCommand` is wired into `test-affected.yml` behind `TEST_GRAPH_PLAN` (default `'false'`) and no live PR has enabled it; the legacy arms still run | Enable the flag on a throwaway PR and audit `execution-results` / `execution-metrics` |
-| PR gate diff base | The gate diffs `base...head` from the PR base, not the index `built-from` (MF-16); the fix is in a separate worktree, not in this tree | Land the provenance change and test the shallow-fetch fallback |
+| PR gate diff base | Landed at `21632a5dba0`: the diff base is the index `built-from` when verifiable and ancestor of the PR base, unioned with the PR base diff; shallow-fetch fallback is stubbed in the harness, not exercised against a real shallow clone; `merge-patch.yml` still diffs from `built-from` alone | Exercise the fallback on a real shallow checkout and decide whether merge-patch needs the union |
 | §13.1 failure policy in CI | Implemented in the flag-gated plan consumer (`ExecuteCommand`), never exercised live (MF-17) | Run the plan path on a PR where one planned group fails and confirm all groups execute |
-| Index provenance in `gate-integrity` | `gate-integrity` only guards protected paths (MF-18) | Add artifact provenance validation or document why the inline check is sufficient |
+| Index provenance in `gate-integrity` | Split of responsibility documented (MF-18): `gate-integrity` protects the validating code, artifact provenance stays inline in `test-affected.yml`; no independent second check | Decide whether defense in depth warrants a check in `gate-integrity` |
 | M3 scheduling integration | History/risk/priority are used by `SpeculativeScheduler` and available via `ExecuteCommand --history`, but the workflow does not pass `--history` (MF-19) | Wire a persisted history file into the CI plan path |
 | Metrics publication | `execution-metrics.json` is uploaded only behind the flag; durations are the Maven process duration per group, not per test (MF-02 residual) | Run the plan path live and parse per-test durations from the reports |
 | Live M6 plan artifact | The `TEST_GRAPH_PLAN` flag is default-off and has not been enabled on a real PR; the plan step is covered only by the AC01/AC02 harness probes and `PlanCommandTest` | Enable the flag on a throwaway PR and audit the uploaded `execution-plan` artifact |

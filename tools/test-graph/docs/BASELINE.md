@@ -197,9 +197,10 @@ The harness at HEAD (`e28495bc508`) runs the areas above plus
 R0–R3 (reflection safety net, string/border analysis, method-level refine
 wiring, dynamic-dispatch edges), S7 (per-invocation coverage keys),
 S12 (unsharded annotation-bearing test classes), S14 (actions pinned by commit
-SHA), S1 (gate-integrity + CODEOWNERS), G6 (stale test-key pruning) and
-AC01/AC02 (M6 flag-off compatibility and plan-step mapping). `run-local-checks.sh`
-reports 204 PASS lines, 0 FAIL and exit 0 (2026-12-13; see §7).
+SHA), S1 (gate-integrity + CODEOWNERS), G6 (stale test-key pruning), SQL
+(migrations force the full reactor) and AC01/AC02 (M6 flag-off compatibility and
+plan-step mapping). `run-local-checks.sh` reports 207 PASS lines, 0 FAIL and
+exit 0 (2026-12-14; see §7).
 
 ## 7. Baseline metrics
 
@@ -278,7 +279,7 @@ run sequentially on 2026-12-14 (exit code in parentheses):
 | --- | --- |
 | `bash tools/test-graph/tests/run-index-checks.sh` | 167 passed, 0 failed (0) |
 | `bash tools/test-graph/tests/run-spring-annotation-checks.sh` | 8 passed, 0 failed (0) |
-| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED, 205 PASS lines (0) |
+| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED, 207 PASS lines (0) |
 | `bash tools/test-graph/tests/run-merge-patch-checks.sh` | merge-patch probe: all checks passed (0) |
 
 The scheduler JUnit suite has 525 tests with 0 failures, 0 errors and 0 skips

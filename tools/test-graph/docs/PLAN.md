@@ -407,7 +407,7 @@ tools/test-graph/tests/run-local-checks.sh
 - [x] Add the feature flag (default off) and document rollback.
 - [x] Execute per-module/type Maven runs from the plan.
 - [ ] Validate baseline provenance (source, branch, `built-from`); fall back to full suite if unverifiable.
-- [ ] Compute the diff from `built-from`; fall back when shallow fetch cannot resolve it.
+- [x] Compute the diff from `built-from`; fall back when shallow fetch cannot resolve it.
 - [x] Define and test the failure policy (all planned runs execute; gate fails on any failure).
 - [x] Aggregate results.
 - [x] Preserve full-suite fallback.
