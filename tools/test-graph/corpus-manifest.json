@@ -1,0 +1,2062 @@
+{
+  "schemaVersion": "1.0",
+  "entries": [
+    {
+      "commit": "e28228e805ba6bed399a6c94624bef825c655c59",
+      "pr": 11647,
+      "mergedAt": "2025-12-01T17:17:58Z"
+    },
+    {
+      "commit": "9a58006a2610a689e99a4000977586abbad8044a",
+      "pr": 11649,
+      "mergedAt": "2025-12-01T17:54:49Z"
+    },
+    {
+      "commit": "eab4c3ff313e50ecebb22d2d43e670a12c97b673",
+      "pr": 11650,
+      "mergedAt": "2025-12-01T17:54:55Z"
+    },
+    {
+      "commit": "42be2c2cf5362b03b264b4da4e77f6030441fc61",
+      "pr": 11651,
+      "mergedAt": "2025-12-01T17:55:01Z"
+    },
+    {
+      "commit": "be16ba54f6c34a58e642e05cf2ded220b235940e",
+      "pr": 11630,
+      "mergedAt": "2025-12-08T16:05:06Z"
+    },
+    {
+      "commit": "74c7d64caa5705da378ba2541014cb9a4b1cbbe0",
+      "pr": 11631,
+      "mergedAt": "2025-12-08T16:43:33Z"
+    },
+    {
+      "commit": "28713582b5cea28e6e748ecd13b0f442f1bf6b91",
+      "pr": 11632,
+      "mergedAt": "2025-12-08T17:45:53Z"
+    },
+    {
+      "commit": "cc2d79b172f2b20798e7f44ee47cd918f88fc1d6",
+      "pr": 11068,
+      "mergedAt": "2025-12-08T23:11:18Z"
+    },
+    {
+      "commit": "dad762b3de58fc6b9df9d730a5ce0f6c93f5f16b",
+      "pr": 11673,
+      "mergedAt": "2025-12-10T19:56:37Z"
+    },
+    {
+      "commit": "914f61a11a791e53b7ff5a10a2792def68e2bb16",
+      "pr": 11671,
+      "mergedAt": "2025-12-10T20:22:32Z"
+    },
+    {
+      "commit": "e491c340c38da86c5476684ca422aa8ca6a7f070",
+      "pr": 11672,
+      "mergedAt": "2025-12-10T20:43:43Z"
+    },
+    {
+      "commit": "5c9418981c7d86df862f34caf0a1ef0cab5565e5",
+      "pr": 11675,
+      "mergedAt": "2025-12-12T15:38:51Z"
+    },
+    {
+      "commit": "b1903a0284f7977fcb222b1214b39e53cafe50c9",
+      "pr": 11683,
+      "mergedAt": "2025-12-12T16:18:47Z"
+    },
+    {
+      "commit": "c5939c7eb2bd86b80391b0d9d509def4c976008e",
+      "pr": 11684,
+      "mergedAt": "2025-12-12T16:18:53Z"
+    },
+    {
+      "commit": "8dec4269531f5de2b523c6a37e17459f87b13d39",
+      "pr": 11685,
+      "mergedAt": "2025-12-12T16:18:59Z"
+    },
+    {
+      "commit": "d00423e0325d597fa4fccb8545c827a1cbb31c55",
+      "pr": 11633,
+      "mergedAt": "2025-12-15T18:26:57Z"
+    },
+    {
+      "commit": "6dd299514ca4b24ec9f4409e583ec4fa7d3fa4e5",
+      "pr": 11690,
+      "mergedAt": "2025-12-15T19:55:04Z"
+    },
+    {
+      "commit": "76e5d2ccfb2933919977443e88e7e9bd14321d7e",
+      "pr": 11691,
+      "mergedAt": "2025-12-15T19:57:38Z"
+    },
+    {
+      "commit": "9109b50636d29dffdb9786d71facf955b0675df3",
+      "pr": 11692,
+      "mergedAt": "2025-12-15T19:58:09Z"
+    },
+    {
+      "commit": "57210f5e956ad29f6a065cbe407772a72ee3e2df",
+      "pr": 11326,
+      "mergedAt": "2025-12-15T20:10:19Z"
+    },
+    {
+      "commit": "f6a969b490e7b28c44a405329007471e1553cf7a",
+      "pr": 11694,
+      "mergedAt": "2025-12-15T21:16:40Z"
+    },
+    {
+      "commit": "5bb2f8c2644d0a87fd0a7d88371f1173a9c84ef4",
+      "pr": 11695,
+      "mergedAt": "2025-12-15T21:16:46Z"
+    },
+    {
+      "commit": "6b8d293041e77584b84134b576e942d0961fab6c",
+      "pr": 11693,
+      "mergedAt": "2025-12-15T21:17:28Z"
+    },
+    {
+      "commit": "301c6f3e96a01c7e669e10da9ae594f598500c71",
+      "pr": 11072,
+      "mergedAt": "2025-12-18T16:54:27Z"
+    },
+    {
+      "commit": "29199d5935ded1f48dbd30727af5530bc6c2ef6c",
+      "pr": 930,
+      "mergedAt": "2026-01-07T13:29:52Z"
+    },
+    {
+      "commit": "092dce1f3bab6e22c10336ce5a266eabac09f8bb",
+      "pr": 10413,
+      "mergedAt": "2026-01-15T22:22:40Z"
+    },
+    {
+      "commit": "8de8edc7df88afbe6fd7daeffb5bd471b458cf76",
+      "pr": 10500,
+      "mergedAt": "2026-01-15T22:25:54Z"
+    },
+    {
+      "commit": "cde6414c26ea87b2ae229406f663c792456c1e52",
+      "pr": 11756,
+      "mergedAt": "2026-01-15T22:53:53Z"
+    },
+    {
+      "commit": "a203576806dc995a2ee0d8ee03ad8acdded608e5",
+      "pr": 11757,
+      "mergedAt": "2026-01-15T22:55:37Z"
+    },
+    {
+      "commit": "6256ee1d50320391310922c901919d68268ab198",
+      "pr": 11040,
+      "mergedAt": "2026-01-16T21:14:49Z"
+    },
+    {
+      "commit": "f13d4eb4ef9cc2c9f79fe09d652609452b77f6f0",
+      "pr": 11758,
+      "mergedAt": "2026-01-20T15:03:30Z"
+    },
+    {
+      "commit": "7dedcb3309bf78ec5d739c398035f8348d96e6b5",
+      "pr": 11760,
+      "mergedAt": "2026-01-20T15:45:03Z"
+    },
+    {
+      "commit": "36e0f531a591389e002070341c14c907cba8efa5",
+      "pr": 11761,
+      "mergedAt": "2026-01-20T15:45:10Z"
+    },
+    {
+      "commit": "180739406e9c268d05436a047ce2aafa66095e92",
+      "pr": 11668,
+      "mergedAt": "2026-01-22T22:57:51Z"
+    },
+    {
+      "commit": "796b6e0546a118d6c10c025791e7a3a2b4e2a6e4",
+      "pr": 11771,
+      "mergedAt": "2026-01-23T15:54:58Z"
+    },
+    {
+      "commit": "77520a030214c6d6f361635cdc1c4d047fe0924d",
+      "pr": 11770,
+      "mergedAt": "2026-01-23T15:55:04Z"
+    },
+    {
+      "commit": "0ed0cf5d74c17d37e8e646440412b6f9da02f0a5",
+      "pr": 11737,
+      "mergedAt": "2026-01-23T17:27:21Z"
+    },
+    {
+      "commit": "7f794882b2e0432a67f11ff3ead5c883477ad3fb",
+      "pr": 11689,
+      "mergedAt": "2026-01-23T17:32:32Z"
+    },
+    {
+      "commit": "aaf6d11f2dde6e876e702bcb597d0215eca3eb45",
+      "pr": 11773,
+      "mergedAt": "2026-01-23T20:05:18Z"
+    },
+    {
+      "commit": "24a53a20e7df77349f27ae83a135cdcbb6814d43",
+      "pr": 11774,
+      "mergedAt": "2026-01-23T20:05:28Z"
+    },
+    {
+      "commit": "e41d1a50555fb874cdd411cf07bddcddf8deeb71",
+      "pr": 11775,
+      "mergedAt": "2026-01-23T20:05:40Z"
+    },
+    {
+      "commit": "a35751923e13a5343341c84381263797205cee6c",
+      "pr": 11776,
+      "mergedAt": "2026-01-23T20:06:25Z"
+    },
+    {
+      "commit": "84f58d624569ef7360de7f4213f937dfb75dd771",
+      "pr": 11777,
+      "mergedAt": "2026-01-23T20:06:31Z"
+    },
+    {
+      "commit": "9aca24fca5777da064bb79544d8f7fab9bf96868",
+      "pr": 11778,
+      "mergedAt": "2026-01-23T20:06:51Z"
+    },
+    {
+      "commit": "0ac1c188ca29f48330cf7dd303f553dfc27d6506",
+      "pr": 11793,
+      "mergedAt": "2026-01-27T21:00:57Z"
+    },
+    {
+      "commit": "0e977f61315550eda4a09f8ca68a1f00cfdd14bc",
+      "pr": 11801,
+      "mergedAt": "2026-01-27T22:29:39Z"
+    },
+    {
+      "commit": "1883352c2a95f09d03bd14dc08d4cdad4e8c0a77",
+      "pr": 11802,
+      "mergedAt": "2026-01-27T22:29:48Z"
+    },
+    {
+      "commit": "7e48a918b99ac9d0b0b4c3854b6456e91b7dad62",
+      "pr": 11803,
+      "mergedAt": "2026-01-27T22:30:15Z"
+    },
+    {
+      "commit": "fdf3245a5c469a781484327345dbc0c86e234c10",
+      "pr": 11739,
+      "mergedAt": "2026-01-28T20:55:33Z"
+    },
+    {
+      "commit": "6014e927e5a45453f15dbf92ffead0b1daa76e15",
+      "pr": 11845,
+      "mergedAt": "2026-02-03T15:01:25Z"
+    },
+    {
+      "commit": "fd5072d893e4148eb62761b25bbc5bd4ca8b967c",
+      "pr": 11813,
+      "mergedAt": "2026-02-03T22:47:18Z"
+    },
+    {
+      "commit": "89ea19bdf75ae869a7f2ce9d8c891dc009edfbf2",
+      "pr": 11653,
+      "mergedAt": "2026-02-03T22:55:37Z"
+    },
+    {
+      "commit": "c788925e8d2fe7a6e54013c3e429f72b99362438",
+      "pr": 11856,
+      "mergedAt": "2026-02-04T13:05:48Z"
+    },
+    {
+      "commit": "20dc9069d57f1fe4a3252e7e3d244ebdacc37380",
+      "pr": 11855,
+      "mergedAt": "2026-02-04T13:05:56Z"
+    },
+    {
+      "commit": "36489551ea09fc58cfd7dccca6d3b626bcb80781",
+      "pr": 11858,
+      "mergedAt": "2026-02-04T13:06:18Z"
+    },
+    {
+      "commit": "1532553e2d732a2c1f2d162d12fe964a62f066f1",
+      "pr": 11857,
+      "mergedAt": "2026-02-04T13:06:31Z"
+    },
+    {
+      "commit": "1bd1e0c828e6dc13fc4f74ba9ecb2d7287ca5b9a",
+      "pr": 11859,
+      "mergedAt": "2026-02-04T15:14:35Z"
+    },
+    {
+      "commit": "60325fb4be60fce49521863b244bd80a4fe02d37",
+      "pr": 11864,
+      "mergedAt": "2026-02-04T17:37:57Z"
+    },
+    {
+      "commit": "3a458ad4d6e5e2438aac69c2ce6d211a068499c6",
+      "pr": 11863,
+      "mergedAt": "2026-02-04T17:38:02Z"
+    },
+    {
+      "commit": "29d1fab1dcb91c8f0feb440f47531a8025917e9d",
+      "pr": 11549,
+      "mergedAt": "2026-02-05T20:46:49Z"
+    },
+    {
+      "commit": "ea35b082cac929b7a09621bc4e5eea20080ef5d1",
+      "pr": 11877,
+      "mergedAt": "2026-02-09T22:00:24Z"
+    },
+    {
+      "commit": "7bf4a8719d44680479911bcb094dd4d1b95741b1",
+      "pr": 11656,
+      "mergedAt": "2026-02-10T15:15:12Z"
+    },
+    {
+      "commit": "d3fbdf5c7559ce55386ebaa32e77464263544037",
+      "pr": 11878,
+      "mergedAt": "2026-02-10T15:15:22Z"
+    },
+    {
+      "commit": "dccf1f407cedf92c3214608a0ae431ab0ec71999",
+      "pr": 11762,
+      "mergedAt": "2026-02-11T15:25:49Z"
+    },
+    {
+      "commit": "df35ead8284e57813b966a5bbf00055827aa84aa",
+      "pr": 11677,
+      "mergedAt": "2026-02-11T15:34:49Z"
+    },
+    {
+      "commit": "c38129fb91dab133ea0e9498164a01548c47e62d",
+      "pr": 11882,
+      "mergedAt": "2026-02-11T15:40:24Z"
+    },
+    {
+      "commit": "5f013b6f84cf9dce3f19887bb77d815b22631c96",
+      "pr": 11883,
+      "mergedAt": "2026-02-11T16:15:43Z"
+    },
+    {
+      "commit": "1e3512fb58ac9d3c0841ddd0932560100d8fbc51",
+      "pr": 11884,
+      "mergedAt": "2026-02-11T16:16:00Z"
+    },
+    {
+      "commit": "6c44a9de8efbec9a50dad2e1b7ed9d53386e261a",
+      "pr": 11885,
+      "mergedAt": "2026-02-11T16:16:08Z"
+    },
+    {
+      "commit": "4a181d2ba3ff71287b72306c8c482625364e95eb",
+      "pr": 11886,
+      "mergedAt": "2026-02-11T16:16:16Z"
+    },
+    {
+      "commit": "a67d54712b4a112780388937d8582ec9cdfe1f9d",
+      "pr": 11110,
+      "mergedAt": "2026-02-11T18:15:47Z"
+    },
+    {
+      "commit": "7110613b5b14f44cdae07f009428d4a81a8acee5",
+      "pr": 11887,
+      "mergedAt": "2026-02-11T19:30:20Z"
+    },
+    {
+      "commit": "f7cbe68830946e3dfe6e9ca2a9e6930f9170e3a6",
+      "pr": 11888,
+      "mergedAt": "2026-02-11T19:30:32Z"
+    },
+    {
+      "commit": "ea3ec7e18261dda1f5e3c08501f9ad27f2e10a5a",
+      "pr": 10056,
+      "mergedAt": "2026-02-11T20:47:25Z"
+    },
+    {
+      "commit": "114f7c904e6f43fb23664ad3d10bff2895f8a650",
+      "pr": 11889,
+      "mergedAt": "2026-02-11T22:23:13Z"
+    },
+    {
+      "commit": "9b628dae593851c791f08c41c7365921ae211130",
+      "pr": 11890,
+      "mergedAt": "2026-02-11T22:23:23Z"
+    },
+    {
+      "commit": "55c5dd315789da2755a111a60e06a5c3fed9b0e3",
+      "pr": 11891,
+      "mergedAt": "2026-02-11T22:23:34Z"
+    },
+    {
+      "commit": "bc1cc23cd6e32cabf4929421e82a0605295fb8ce",
+      "pr": 11655,
+      "mergedAt": "2026-02-11T22:44:00Z"
+    },
+    {
+      "commit": "2e94982d35e76c5b436fc78b35a90883625db07d",
+      "pr": 11892,
+      "mergedAt": "2026-02-12T12:45:45Z"
+    },
+    {
+      "commit": "668b0edd89d2fb7d5da79a7d80c4f95d5578d780",
+      "pr": 11893,
+      "mergedAt": "2026-02-12T12:45:58Z"
+    },
+    {
+      "commit": "2039318e22a894caf2c71cc8dc873706b91085e6",
+      "pr": 11894,
+      "mergedAt": "2026-02-12T12:46:05Z"
+    },
+    {
+      "commit": "f1e0ff3d77ec37b3d2b713005399f6e7f7502962",
+      "pr": 11895,
+      "mergedAt": "2026-02-12T19:23:08Z"
+    },
+    {
+      "commit": "b2735776e5c654d2978e9ed1ac642fc1608027cd",
+      "pr": 11905,
+      "mergedAt": "2026-02-13T18:10:08Z"
+    },
+    {
+      "commit": "6704283873b387be41a43a6b1ddc4a861fbeb918",
+      "pr": 11907,
+      "mergedAt": "2026-02-13T19:15:13Z"
+    },
+    {
+      "commit": "8d9191b2a8c4a967b9882f748376a23769c2d899",
+      "pr": 11331,
+      "mergedAt": "2026-02-13T22:22:45Z"
+    },
+    {
+      "commit": "510be7dee60ef2f5688d8e550e3f8b75e03595f0",
+      "pr": 11646,
+      "mergedAt": "2026-02-13T23:01:14Z"
+    },
+    {
+      "commit": "af0cf0e06823aa0f7ccb3f1dc6bf7a43fa7a2ae4",
+      "pr": 11910,
+      "mergedAt": "2026-02-13T23:09:27Z"
+    },
+    {
+      "commit": "b428e37b30745bf49246848195a7cf0e25bc433c",
+      "pr": 11909,
+      "mergedAt": "2026-02-13T23:09:34Z"
+    },
+    {
+      "commit": "44b73e1583d82215bb37e0ad1cd1d1b442095457",
+      "pr": 11293,
+      "mergedAt": "2026-02-13T23:10:00Z"
+    },
+    {
+      "commit": "40843f62e61d18d6c4b636f09b4a94d751345eee",
+      "pr": 11912,
+      "mergedAt": "2026-02-17T17:41:13Z"
+    },
+    {
+      "commit": "eefe5dd06866d2a1f8f8a29b8cb23de42a37d8b8",
+      "pr": 11950,
+      "mergedAt": "2026-02-17T22:24:57Z"
+    },
+    {
+      "commit": "46dc747af551d5448279569780cdd89f8e65cbc3",
+      "pr": 11955,
+      "mergedAt": "2026-02-18T16:52:44Z"
+    },
+    {
+      "commit": "eb6ec75b44840372a8cac22ec054f7b3807b2006",
+      "pr": 11943,
+      "mergedAt": "2026-02-18T20:44:44Z"
+    },
+    {
+      "commit": "faca86cc16282c3c7aee9417848d15cca05055e7",
+      "pr": 11944,
+      "mergedAt": "2026-02-18T20:55:52Z"
+    },
+    {
+      "commit": "60a5a3f2ccb8f9eb114e0ede96b09faaa484ae7a",
+      "pr": 11953,
+      "mergedAt": "2026-02-18T22:00:04Z"
+    },
+    {
+      "commit": "d4e9c934837d203541284964fead1769d4f9dac1",
+      "pr": 1248,
+      "mergedAt": "2026-02-20T11:22:47Z"
+    },
+    {
+      "commit": "01c2472f11cd5fefc768471bb61ebd16a335ac58",
+      "pr": 12002,
+      "mergedAt": "2026-02-25T15:15:44Z"
+    },
+    {
+      "commit": "016e44907d1fefbe77201217f4848cdbaa125ef9",
+      "pr": 10527,
+      "mergedAt": "2026-03-02T20:58:02Z"
+    },
+    {
+      "commit": "144662fd607dc81876801514ffa427342277b4e5",
+      "pr": 11862,
+      "mergedAt": "2026-03-02T22:07:32Z"
+    },
+    {
+      "commit": "2056470e32d24823bbc0623e672f0fcb9c8cf10b",
+      "pr": 11875,
+      "mergedAt": "2026-03-02T22:33:39Z"
+    },
+    {
+      "commit": "5899572d222130e1017dd004092922936826fac2",
+      "pr": 12093,
+      "mergedAt": "2026-03-12T09:42:12Z"
+    },
+    {
+      "commit": "2031bb369493979c7b1cb97f1bb8813d1b7aeaf7",
+      "pr": 12107,
+      "mergedAt": "2026-03-12T10:22:50Z"
+    },
+    {
+      "commit": "90520a6790fc272368333df7ec942938e21b4555",
+      "pr": 12108,
+      "mergedAt": "2026-03-12T10:23:35Z"
+    },
+    {
+      "commit": "5f7e78e5b3b6ec70bec685f79db7d6901b6542c1",
+      "pr": 12109,
+      "mergedAt": "2026-03-12T10:24:04Z"
+    },
+    {
+      "commit": "79c4b57c6a4bbd6b066002dafecbcc8a96bee766",
+      "pr": 11718,
+      "mergedAt": "2026-03-13T17:35:34Z"
+    },
+    {
+      "commit": "59be01d2ae392414b335d12109f0e2fab357f9f4",
+      "pr": 11335,
+      "mergedAt": "2026-03-13T21:48:12Z"
+    },
+    {
+      "commit": "dbf1493e8a274eeff1d5934b2ea9065c49c1ebfe",
+      "pr": 12121,
+      "mergedAt": "2026-03-13T22:22:37Z"
+    },
+    {
+      "commit": "5147bf33ffcea1d849e4b998b5de6d6b79df8bfc",
+      "pr": 12123,
+      "mergedAt": "2026-03-13T22:23:21Z"
+    },
+    {
+      "commit": "a364aab8ffba192a1a0aecbdd3bfaafab7cbb50d",
+      "pr": 12122,
+      "mergedAt": "2026-03-13T22:23:57Z"
+    },
+    {
+      "commit": "93aca39d5d110d1aa70b10c13e3e99832a3a1551",
+      "pr": 11472,
+      "mergedAt": "2026-03-20T11:34:17Z"
+    },
+    {
+      "commit": "724a21b65fe539651e14443863b6898c08843bcc",
+      "pr": 12137,
+      "mergedAt": "2026-03-21T09:29:51Z"
+    },
+    {
+      "commit": "974507aa281bc255626919c0d1bd01b50362652b",
+      "pr": 12138,
+      "mergedAt": "2026-03-21T09:29:54Z"
+    },
+    {
+      "commit": "5bee3b7ed8c4da69f0fa6c07a9a8f49b28288b35",
+      "pr": 12139,
+      "mergedAt": "2026-03-21T09:29:57Z"
+    },
+    {
+      "commit": "6891d85ee091e9d6ee74448074fc34ad5d33d727",
+      "pr": 12090,
+      "mergedAt": "2026-03-23T20:51:59Z"
+    },
+    {
+      "commit": "4fff2eb7740d39b9d13b583fc1d302c7fbc855e1",
+      "pr": 11956,
+      "mergedAt": "2026-03-23T20:53:42Z"
+    },
+    {
+      "commit": "8cf61e2ff2c75fc33140bfcd598c458fd02eedd3",
+      "pr": 12145,
+      "mergedAt": "2026-03-23T21:31:27Z"
+    },
+    {
+      "commit": "5018e395f65eaf55beca5914942c66d07bff19ed",
+      "pr": 12146,
+      "mergedAt": "2026-03-23T21:31:36Z"
+    },
+    {
+      "commit": "baca1c6c3857ef282ab77f7dba32b2ba1d1cd1fe",
+      "pr": 12147,
+      "mergedAt": "2026-03-23T22:13:52Z"
+    },
+    {
+      "commit": "6ad15d996bda64bddb74767ccf7ebee075e6e11d",
+      "pr": 12148,
+      "mergedAt": "2026-03-23T22:14:00Z"
+    },
+    {
+      "commit": "c414997ac17c9407c48f814626bd51d38a8c08ec",
+      "pr": 12149,
+      "mergedAt": "2026-03-24T17:37:47Z"
+    },
+    {
+      "commit": "d386adbf995fdf6c364029f23f6e22954be00439",
+      "pr": 10436,
+      "mergedAt": "2026-03-25T14:41:33Z"
+    },
+    {
+      "commit": "d6b73b9a101d3ef980210e194c481560a94590dc",
+      "pr": 11350,
+      "mergedAt": "2026-03-26T15:24:09Z"
+    },
+    {
+      "commit": "a1c20b8512e772f771b7014c7fc7df9511ce3a87",
+      "pr": 11545,
+      "mergedAt": "2026-03-26T16:16:25Z"
+    },
+    {
+      "commit": "9518a69a3ec4a9a1ae1fd44385e106d6a10d7143",
+      "pr": 11815,
+      "mergedAt": "2026-03-26T20:09:04Z"
+    },
+    {
+      "commit": "549d73b08a7457301564802f9555d29c1d2909df",
+      "pr": 11945,
+      "mergedAt": "2026-03-26T22:18:49Z"
+    },
+    {
+      "commit": "2c66da3d4d12031d6b8e75efcf942962ad7a9f01",
+      "pr": 11963,
+      "mergedAt": "2026-03-27T16:00:40Z"
+    },
+    {
+      "commit": "3f4f5f5cda9e99ede8b8c0afedd29a7e91ecd534",
+      "pr": 11962,
+      "mergedAt": "2026-04-01T14:59:33Z"
+    },
+    {
+      "commit": "b789bf2dbbd71ae7b542ccec3e7b89f8d08d34ff",
+      "pr": 11964,
+      "mergedAt": "2026-04-01T16:33:58Z"
+    },
+    {
+      "commit": "03733b3b5cc96f814bc1f5fd793ca800b024f642",
+      "pr": 12248,
+      "mergedAt": "2026-04-03T13:47:27Z"
+    },
+    {
+      "commit": "aa3a86c7861e07d0adcef39f68656f4f087e4083",
+      "pr": 12284,
+      "mergedAt": "2026-04-13T17:11:04Z"
+    },
+    {
+      "commit": "587e9fdee0c18f101ac7463b882945d0c39072df",
+      "pr": 12287,
+      "mergedAt": "2026-04-13T18:59:18Z"
+    },
+    {
+      "commit": "b90d90d77bb6a7193d59a6d02fc1b0bedb502baa",
+      "pr": 12288,
+      "mergedAt": "2026-04-13T18:59:58Z"
+    },
+    {
+      "commit": "b4005b22e1c9d6eae8865cabb9a258687a36c7bb",
+      "pr": 12289,
+      "mergedAt": "2026-04-13T19:01:23Z"
+    },
+    {
+      "commit": "f5071c0877c0c31fcba755f5a47281667eeb8b03",
+      "pr": 11199,
+      "mergedAt": "2026-04-13T21:57:50Z"
+    },
+    {
+      "commit": "8f07a4a9b9ae83d6b64c0f8cb324883446aaec76",
+      "pr": 11463,
+      "mergedAt": "2026-04-13T22:02:28Z"
+    },
+    {
+      "commit": "a421e95dda26e52b1aa473760ada0fa66ea1ddb7",
+      "pr": 11719,
+      "mergedAt": "2026-04-13T22:05:06Z"
+    },
+    {
+      "commit": "5caa6079c27f2850eabf0c1109c465aa7907fac0",
+      "pr": 12292,
+      "mergedAt": "2026-04-14T11:45:06Z"
+    },
+    {
+      "commit": "a13024af82cc0756db9faf33059a17ea859067ff",
+      "pr": 12294,
+      "mergedAt": "2026-04-14T11:45:17Z"
+    },
+    {
+      "commit": "86f506436aac76ce8e59a4c8d61b97053380ccd0",
+      "pr": 12293,
+      "mergedAt": "2026-04-14T14:41:24Z"
+    },
+    {
+      "commit": "ceef4b336e5c1340dbc13b4276cde137465a53c3",
+      "pr": 11197,
+      "mergedAt": "2026-04-14T19:12:22Z"
+    },
+    {
+      "commit": "65f09166e22c15f89ffa8d72e38ded1a19b7f360",
+      "pr": 12296,
+      "mergedAt": "2026-04-14T19:53:33Z"
+    },
+    {
+      "commit": "48f9a9f925a3078a3aa2fd33482e6ab2f7599f28",
+      "pr": 12297,
+      "mergedAt": "2026-04-14T19:53:40Z"
+    },
+    {
+      "commit": "c4fe99615c359e0405bb6fd860ee9bb45673cff7",
+      "pr": 12295,
+      "mergedAt": "2026-04-14T19:53:46Z"
+    },
+    {
+      "commit": "30ab7c10a99e82fb3c4f70e26a8d6f7ed2327748",
+      "pr": 12290,
+      "mergedAt": "2026-04-16T17:06:45Z"
+    },
+    {
+      "commit": "432aa81662b44acec470c68de596656c7877fef5",
+      "pr": 11676,
+      "mergedAt": "2026-04-17T17:25:56Z"
+    },
+    {
+      "commit": "e2600eadf7b2f3dea000c04f8c17533aa7203b5d",
+      "pr": 12311,
+      "mergedAt": "2026-04-17T18:24:48Z"
+    },
+    {
+      "commit": "225437862eb185a059a1f2e78914a42df9dc4c3b",
+      "pr": 12312,
+      "mergedAt": "2026-04-17T18:24:55Z"
+    },
+    {
+      "commit": "b17a1b094fdbaddb55ec019b5bac3e91e8a74ba8",
+      "pr": 12313,
+      "mergedAt": "2026-04-17T18:25:01Z"
+    },
+    {
+      "commit": "deb769c9b28ba51da058c86381250d91cf144907",
+      "pr": 12118,
+      "mergedAt": "2026-04-17T21:58:12Z"
+    },
+    {
+      "commit": "f5be8dd6827bd2e125dff5a86dc756e3bf3371e0",
+      "pr": 12321,
+      "mergedAt": "2026-04-20T11:42:18Z"
+    },
+    {
+      "commit": "e4b56b8eb5cb108636b3becb7f7190d7386f0290",
+      "pr": 12322,
+      "mergedAt": "2026-04-20T11:42:26Z"
+    },
+    {
+      "commit": "dde8e709fb3ac1055029b5ab53ede404484c9259",
+      "pr": 12323,
+      "mergedAt": "2026-04-20T11:42:35Z"
+    },
+    {
+      "commit": "ed3c1c54032c6594b96ef3767bceb1fae356be5a",
+      "pr": 12281,
+      "mergedAt": "2026-04-20T20:52:40Z"
+    },
+    {
+      "commit": "ece63b58d13313e8828f833ab23a69b1f4f5f1db",
+      "pr": 10600,
+      "mergedAt": "2026-04-20T20:56:11Z"
+    },
+    {
+      "commit": "6ff0abc1a6b7d43e1ffbd9c878800c18d94966f4",
+      "pr": 12291,
+      "mergedAt": "2026-04-20T21:33:55Z"
+    },
+    {
+      "commit": "3b023ebceff2b1cc6d4fe6af1955cf0964463962",
+      "pr": 11967,
+      "mergedAt": "2026-04-21T14:41:06Z"
+    },
+    {
+      "commit": "675d9d78043e25fe897664c11345adba07d5355d",
+      "pr": 12325,
+      "mergedAt": "2026-04-21T18:25:56Z"
+    },
+    {
+      "commit": "376474aeb7285f8cd7f345e863a0b9eabcff4522",
+      "pr": 12332,
+      "mergedAt": "2026-04-21T19:01:23Z"
+    },
+    {
+      "commit": "0bfe2d2ce6924bfd0fc6876232496005d7ff99c4",
+      "pr": 12333,
+      "mergedAt": "2026-04-21T19:01:31Z"
+    },
+    {
+      "commit": "7afa20c5445c6f78a1665ffe8a6c50fd8a669d9a",
+      "pr": 12335,
+      "mergedAt": "2026-04-22T15:10:39Z"
+    },
+    {
+      "commit": "d62a45814e2ac3271cb35c9da6951903dd8b2598",
+      "pr": 12334,
+      "mergedAt": "2026-04-22T15:12:04Z"
+    },
+    {
+      "commit": "c62186c480d46b2efef5347464272397794ca10f",
+      "pr": 12326,
+      "mergedAt": "2026-04-23T15:25:44Z"
+    },
+    {
+      "commit": "405ab3c7eda15196bf2d7227022ff4403c3c43a3",
+      "pr": 12305,
+      "mergedAt": "2026-04-23T18:51:08Z"
+    },
+    {
+      "commit": "451cfec278ad64a3086470d8d52d28ceef7719c0",
+      "pr": 12336,
+      "mergedAt": "2026-04-23T20:50:20Z"
+    },
+    {
+      "commit": "2e026693f82bcfecca7e9647b01730dcb16aa041",
+      "pr": 12337,
+      "mergedAt": "2026-04-23T20:50:30Z"
+    },
+    {
+      "commit": "4550d718bccc3d6362789d02741cb5521d534eb5",
+      "pr": 12338,
+      "mergedAt": "2026-04-23T20:50:35Z"
+    },
+    {
+      "commit": "b7a285b7c0e31669cd4a76b73614ac9791e1c3ea",
+      "pr": 10963,
+      "mergedAt": "2026-04-24T14:19:55Z"
+    },
+    {
+      "commit": "b8f300dd22244812d98d8392b67b4fd50d6029c7",
+      "pr": 12135,
+      "mergedAt": "2026-04-28T21:58:35Z"
+    },
+    {
+      "commit": "c0559469998387a284ee612c2cb0ce3faac73e30",
+      "pr": 12247,
+      "mergedAt": "2026-04-30T22:04:22Z"
+    },
+    {
+      "commit": "3298e59171038daa7ba0f7ea29b9944cb2ea770a",
+      "pr": 12357,
+      "mergedAt": "2026-05-05T17:21:24Z"
+    },
+    {
+      "commit": "68e3f1c8b7d150dfee17674aa05ab0c37ee50390",
+      "pr": 12421,
+      "mergedAt": "2026-05-06T20:42:05Z"
+    },
+    {
+      "commit": "1d9ce940b6caf5132a3d6d08cee30a1ba14783f2",
+      "pr": 12425,
+      "mergedAt": "2026-05-06T21:36:30Z"
+    },
+    {
+      "commit": "aa4a5893d7eb3eaf241bfad0ebc26445bb14b417",
+      "pr": 12426,
+      "mergedAt": "2026-05-06T21:36:40Z"
+    },
+    {
+      "commit": "5c75c864ca40cc0c2d1d2f31bd9e1513fece51ef",
+      "pr": 10554,
+      "mergedAt": "2026-05-07T21:55:37Z"
+    },
+    {
+      "commit": "36b3f5c6cc577a8d5e0c66dd4c0787e28849b689",
+      "pr": 12344,
+      "mergedAt": "2026-05-08T13:55:56Z"
+    },
+    {
+      "commit": "830d58d337a99253e7ff18c6789783e594de4b03",
+      "pr": 12455,
+      "mergedAt": "2026-05-08T14:44:55Z"
+    },
+    {
+      "commit": "64232351fe9daf2a20abffa32625ed869bfdaa4f",
+      "pr": 12454,
+      "mergedAt": "2026-05-08T14:45:16Z"
+    },
+    {
+      "commit": "d16d40e53e10efa0d5e7b5a49ead0ece4b85dd5d",
+      "pr": 12453,
+      "mergedAt": "2026-05-08T14:45:28Z"
+    },
+    {
+      "commit": "7ecf465648ac4552e9898d95231d84983c205613",
+      "pr": 12456,
+      "mergedAt": "2026-05-08T15:29:22Z"
+    },
+    {
+      "commit": "a9d3202fc92ba6fa998ded2804541fb692964925",
+      "pr": 12422,
+      "mergedAt": "2026-05-08T16:34:23Z"
+    },
+    {
+      "commit": "a887b2c37d920e40ddc57fcfd94ce6e54dbaf3f0",
+      "pr": 12423,
+      "mergedAt": "2026-05-08T16:36:46Z"
+    },
+    {
+      "commit": "fdfb8a6455591e4eeb87ee7d881740e505e6501b",
+      "pr": 12458,
+      "mergedAt": "2026-05-08T20:05:48Z"
+    },
+    {
+      "commit": "e4eda598dcb933a30baee6600289c2d4bfecb0c7",
+      "pr": 10404,
+      "mergedAt": "2026-05-08T21:35:29Z"
+    },
+    {
+      "commit": "b19617ac0086e6f5b568f3ae1eafa2d7b5d1c538",
+      "pr": 12113,
+      "mergedAt": "2026-05-08T21:42:11Z"
+    },
+    {
+      "commit": "05a4b5cb084684c02646e7c3fb085519f4893cff",
+      "pr": 11897,
+      "mergedAt": "2026-05-08T22:04:23Z"
+    },
+    {
+      "commit": "5f3306a1bf32b5742a5915d3751687bda6831b55",
+      "pr": 12459,
+      "mergedAt": "2026-05-08T22:20:18Z"
+    },
+    {
+      "commit": "10294c3f52f7c1c9e1143978d89ae5af1af05d79",
+      "pr": 12461,
+      "mergedAt": "2026-05-08T22:20:27Z"
+    },
+    {
+      "commit": "9c25e1fdb1e531cd0d4f2aa0c3d380ad16b74250",
+      "pr": 12460,
+      "mergedAt": "2026-05-08T22:20:37Z"
+    },
+    {
+      "commit": "04c89c1c99083c0dad9aa643071bce18284571f3",
+      "pr": 12462,
+      "mergedAt": "2026-05-09T14:21:25Z"
+    },
+    {
+      "commit": "589a67ed89ea5816bc498a4b53d4b6179fe86192",
+      "pr": 12463,
+      "mergedAt": "2026-05-09T14:21:42Z"
+    },
+    {
+      "commit": "716642e317f6f8abbbbe6ff0eee249ece88be9fc",
+      "pr": 12464,
+      "mergedAt": "2026-05-09T14:21:54Z"
+    },
+    {
+      "commit": "8a27ca4204bfccc6b5062722f76ea8b0645d05c1",
+      "pr": 12466,
+      "mergedAt": "2026-05-09T14:22:22Z"
+    },
+    {
+      "commit": "24ea0459f51b62797b6c7c804b07cc1df213a009",
+      "pr": 12465,
+      "mergedAt": "2026-05-09T14:22:50Z"
+    },
+    {
+      "commit": "a789f924c3711a7d1d650d51a910aafc79d772b9",
+      "pr": 11872,
+      "mergedAt": "2026-05-12T14:33:18Z"
+    },
+    {
+      "commit": "d3c2225bbd7979592e45083d8489ad7cf469bcf7",
+      "pr": 12472,
+      "mergedAt": "2026-05-12T16:18:06Z"
+    },
+    {
+      "commit": "aeb313f408d5b424a578483754c276f01d6a9410",
+      "pr": 12152,
+      "mergedAt": "2026-05-13T22:03:21Z"
+    },
+    {
+      "commit": "c9ace3672bc130a19c80b2bf0cbdf436165f0182",
+      "pr": 12286,
+      "mergedAt": "2026-05-15T13:53:16Z"
+    },
+    {
+      "commit": "c5705080ce0d2530f6e49ce1cedca0ac4083938b",
+      "pr": 12343,
+      "mergedAt": "2026-05-15T19:08:15Z"
+    },
+    {
+      "commit": "2a6c1d503093acd36bfd672052b7a77f2639efb2",
+      "pr": 12481,
+      "mergedAt": "2026-05-15T19:52:14Z"
+    },
+    {
+      "commit": "0e9ef1a235a970e7623f0641894d34f027cd5d16",
+      "pr": 12482,
+      "mergedAt": "2026-05-15T19:52:24Z"
+    },
+    {
+      "commit": "2e76ed72dfb4dfb5fb1fdabe4a34caddfcaba70a",
+      "pr": 12483,
+      "mergedAt": "2026-05-15T19:52:36Z"
+    },
+    {
+      "commit": "3265da889a829e1d2bd79f687ed72d94dc44acbb",
+      "pr": 11524,
+      "mergedAt": "2026-05-15T20:05:48Z"
+    },
+    {
+      "commit": "7640177bdae66a693f49486b64fc19e7d2bfbc4d",
+      "pr": 12471,
+      "mergedAt": "2026-05-15T20:28:35Z"
+    },
+    {
+      "commit": "bd40f3fb512477179d2f31b0973c82b62286588d",
+      "pr": 12486,
+      "mergedAt": "2026-05-15T20:59:23Z"
+    },
+    {
+      "commit": "268a25aaec9c31eaab58131b29cb092ab6ca4b50",
+      "pr": 12485,
+      "mergedAt": "2026-05-15T20:59:29Z"
+    },
+    {
+      "commit": "6fa35347ccd14504dd5e756bf4d0b63ab3f78efc",
+      "pr": 12484,
+      "mergedAt": "2026-05-15T20:59:36Z"
+    },
+    {
+      "commit": "65a06d72250e82fe18284f9ee9eb3664b3222022",
+      "pr": 12158,
+      "mergedAt": "2026-05-15T21:04:51Z"
+    },
+    {
+      "commit": "9c2eafbc1088037dc2f068525e6cd4bc85a13c8d",
+      "pr": 11561,
+      "mergedAt": "2026-05-15T21:17:59Z"
+    },
+    {
+      "commit": "da5dbf360481433314290f02b192f4471bce53d8",
+      "pr": 12097,
+      "mergedAt": "2026-05-15T21:39:26Z"
+    },
+    {
+      "commit": "c8453d22b6b8c1a388ed422330aa2a6ef7cecf14",
+      "pr": 12488,
+      "mergedAt": "2026-05-15T22:29:18Z"
+    },
+    {
+      "commit": "16de00450d3ad10d2cb2169613e6f008afe9509f",
+      "pr": 12489,
+      "mergedAt": "2026-05-15T22:29:41Z"
+    },
+    {
+      "commit": "dc3e105056acc1bfbe075f876b18712d53e52175",
+      "pr": 12490,
+      "mergedAt": "2026-05-15T22:30:00Z"
+    },
+    {
+      "commit": "65f413510880f530e9517bdfb093cb5025846dca",
+      "pr": 12487,
+      "mergedAt": "2026-05-15T22:30:11Z"
+    },
+    {
+      "commit": "aad5aa7b9803193875e955ebb2f7c0ee226a1dd2",
+      "pr": 12491,
+      "mergedAt": "2026-05-15T22:31:40Z"
+    },
+    {
+      "commit": "07d9b91a7410ab2694c7d770d0f1e4c73ad1decc",
+      "pr": 12493,
+      "mergedAt": "2026-05-15T22:32:00Z"
+    },
+    {
+      "commit": "d572224c19d33ea949fb4f6f5c32b13af2353abc",
+      "pr": 12492,
+      "mergedAt": "2026-05-15T22:33:03Z"
+    },
+    {
+      "commit": "43bf7994e37a618f114b39ad19853b3188864c59",
+      "pr": 12497,
+      "mergedAt": "2026-05-18T15:26:52Z"
+    },
+    {
+      "commit": "51ca1dde61e994f6bb0a3d47f29dd584d61005e3",
+      "pr": 12495,
+      "mergedAt": "2026-05-18T15:28:40Z"
+    },
+    {
+      "commit": "84db79a26dfc6cacb489c7e3f1ed2f4b9845a17d",
+      "pr": 12176,
+      "mergedAt": "2026-05-18T17:38:30Z"
+    },
+    {
+      "commit": "fe701ddfb6b18929b1ed9b62e7425887483e7abc",
+      "pr": 12501,
+      "mergedAt": "2026-05-18T18:47:38Z"
+    },
+    {
+      "commit": "a983619aec2e9a5fc68e072e896178d02e331d46",
+      "pr": 12502,
+      "mergedAt": "2026-05-18T18:47:43Z"
+    },
+    {
+      "commit": "b0f24a46e0835bb1b340df49921e58d87d8710a8",
+      "pr": 12005,
+      "mergedAt": "2026-05-20T14:01:37Z"
+    },
+    {
+      "commit": "27700368d617638b85d2a7e3b52534038b7a9d7d",
+      "pr": 1,
+      "mergedAt": "2026-05-20T14:32:51Z"
+    },
+    {
+      "commit": "23d7546518f01f2783411c252801f6f8ad975f62",
+      "pr": 12478,
+      "mergedAt": "2026-05-20T14:39:06Z"
+    },
+    {
+      "commit": "8391e70513fc02b60019147c606d8ed16e5ae4bc",
+      "pr": 12512,
+      "mergedAt": "2026-05-20T15:41:51Z"
+    },
+    {
+      "commit": "f656a5e9d3f043e43f9def7c8c5a83f0c9348fe9",
+      "pr": 12513,
+      "mergedAt": "2026-05-20T15:42:02Z"
+    },
+    {
+      "commit": "218f90ce482aa3ca1d52ed75811392de62f9253c",
+      "pr": 12418,
+      "mergedAt": "2026-05-20T16:19:02Z"
+    },
+    {
+      "commit": "0037c1e23292afa6ae93f0f8b43ed10e3aac924a",
+      "pr": 10804,
+      "mergedAt": "2026-05-20T16:56:19Z"
+    },
+    {
+      "commit": "a991d3394f4e64466cd28fda0f548725be19b6b6",
+      "pr": 12306,
+      "mergedAt": "2026-05-20T18:15:31Z"
+    },
+    {
+      "commit": "0c99f78f7871f33459a84253b741f78d2decd423",
+      "pr": 12504,
+      "mergedAt": "2026-05-20T18:50:05Z"
+    },
+    {
+      "commit": "5a76678b9fdcafa15b0edbe0508788742d8299dd",
+      "pr": 12517,
+      "mergedAt": "2026-05-20T19:30:51Z"
+    },
+    {
+      "commit": "87f8629e90a8dab26147d47b41ac8b5fa9ec3123",
+      "pr": 12518,
+      "mergedAt": "2026-05-20T19:31:05Z"
+    },
+    {
+      "commit": "356acce7780225c777b99c6d0930f48db4b84477",
+      "pr": 12519,
+      "mergedAt": "2026-05-20T19:31:18Z"
+    },
+    {
+      "commit": "4a7653f8c90e838d39a05b26972ced0b17962f4e",
+      "pr": 12520,
+      "mergedAt": "2026-05-21T15:42:07Z"
+    },
+    {
+      "commit": "9a63b9ef8e12bc03d6f8a326a701a135bb5aa984",
+      "pr": 12521,
+      "mergedAt": "2026-05-21T15:43:05Z"
+    },
+    {
+      "commit": "af6c017dfd8150541bda83b47fb189fbebd5257f",
+      "pr": 12516,
+      "mergedAt": "2026-05-21T15:43:42Z"
+    },
+    {
+      "commit": "42f5c675cb222add9809c7db70d0f4b7b28bdb01",
+      "pr": 12522,
+      "mergedAt": "2026-05-21T16:03:42Z"
+    },
+    {
+      "commit": "1f34854075d0bd290e87909e1b1a7e9839412b6f",
+      "pr": 12523,
+      "mergedAt": "2026-05-21T16:03:58Z"
+    },
+    {
+      "commit": "3835330eecc83258309e99af88a2789c30d33468",
+      "pr": 12524,
+      "mergedAt": "2026-05-21T16:04:09Z"
+    },
+    {
+      "commit": "17429b5cca15bc01fb4c7ee0d99221e6fcb22c88",
+      "pr": 12249,
+      "mergedAt": "2026-05-21T21:38:39Z"
+    },
+    {
+      "commit": "3a4fb428c71cba9b8a21e2507cb113ab849d1d30",
+      "pr": 12279,
+      "mergedAt": "2026-05-21T22:19:07Z"
+    },
+    {
+      "commit": "fea2423c4d76061cb2c85fb0cf494014a09aca83",
+      "pr": 12510,
+      "mergedAt": "2026-05-22T16:57:33Z"
+    },
+    {
+      "commit": "05c0a2be6d3969bb42a06c92ffc16aebe1ad84ac",
+      "pr": 12529,
+      "mergedAt": "2026-05-22T19:03:45Z"
+    },
+    {
+      "commit": "348e0ddcdf6c1cbbdccd80b4f00ce6aba04c62bf",
+      "pr": 12528,
+      "mergedAt": "2026-05-22T19:03:53Z"
+    },
+    {
+      "commit": "6a9a6263a5ee60d4b995ce0b578f153697bc6ab6",
+      "pr": 12255,
+      "mergedAt": "2026-05-26T14:10:49Z"
+    },
+    {
+      "commit": "3f7ee122ad1d853035076e3eed9b4bb36b523f41",
+      "pr": 12535,
+      "mergedAt": "2026-05-26T14:28:20Z"
+    },
+    {
+      "commit": "6c8b05f42653ac2a43980f99cf1dc71f27eba017",
+      "pr": 12534,
+      "mergedAt": "2026-05-26T14:34:02Z"
+    },
+    {
+      "commit": "de5f273d985feb2f87e1c73221ace29a23bde8fe",
+      "pr": 12538,
+      "mergedAt": "2026-05-27T12:38:35Z"
+    },
+    {
+      "commit": "9925765cfbf48f27da2fdb84f25f12cb8ba0cc9f",
+      "pr": 12536,
+      "mergedAt": "2026-05-27T12:53:53Z"
+    },
+    {
+      "commit": "221a18953efc31f3c2571c4e12adb1990cbdb0c0",
+      "pr": 12494,
+      "mergedAt": "2026-05-27T13:09:59Z"
+    },
+    {
+      "commit": "d4503b33c582be012efdb1d35abc0259b4f1a10b",
+      "pr": 12541,
+      "mergedAt": "2026-05-27T13:49:25Z"
+    },
+    {
+      "commit": "0282723d2c088850db67226e977edfbe45d61c44",
+      "pr": 12543,
+      "mergedAt": "2026-05-27T13:49:50Z"
+    },
+    {
+      "commit": "7a9daa1942c2790e1d3f70a1670c2feffe2bf2a6",
+      "pr": 12542,
+      "mergedAt": "2026-05-27T13:51:41Z"
+    },
+    {
+      "commit": "ee2105f21d564a805e6e25a75506e82e2aa6895e",
+      "pr": 12545,
+      "mergedAt": "2026-05-27T13:52:20Z"
+    },
+    {
+      "commit": "195bc2dd22fc3a0f680b60cfb1c9f2eadc7decdb",
+      "pr": 12544,
+      "mergedAt": "2026-05-27T13:52:27Z"
+    },
+    {
+      "commit": "ce35d76b9703aa89a45d6c9f140dd3a9a6cc2494",
+      "pr": 12537,
+      "mergedAt": "2026-05-27T14:12:37Z"
+    },
+    {
+      "commit": "34819bb51918020675bbdb651aa4b76d0735fa62",
+      "pr": 12547,
+      "mergedAt": "2026-05-27T14:41:13Z"
+    },
+    {
+      "commit": "2eacd99f960c0d400c096728011732ad449352ec",
+      "pr": 12548,
+      "mergedAt": "2026-05-27T14:44:40Z"
+    },
+    {
+      "commit": "22a959590326132f68de7ca004f7060b4fdbc5aa",
+      "pr": 12549,
+      "mergedAt": "2026-05-27T14:46:54Z"
+    },
+    {
+      "commit": "8258c322ad1c8b3ffc4dc9aca417de5df337a140",
+      "pr": 12546,
+      "mergedAt": "2026-05-27T14:48:38Z"
+    },
+    {
+      "commit": "a580a9cf4aa5975c345d89b71f2a8807e7c2b776",
+      "pr": 12552,
+      "mergedAt": "2026-05-27T15:33:51Z"
+    },
+    {
+      "commit": "8a75b113696a7db01168b66c32de759060ae2fba",
+      "pr": 12550,
+      "mergedAt": "2026-05-27T15:45:52Z"
+    },
+    {
+      "commit": "522c96a21e04104ae455f63e8111b29e9ad6faba",
+      "pr": 12540,
+      "mergedAt": "2026-05-27T16:16:59Z"
+    },
+    {
+      "commit": "a1e7f2fcde06f30c423e6423229ce70951b7a6fd",
+      "pr": 12539,
+      "mergedAt": "2026-05-27T16:17:08Z"
+    },
+    {
+      "commit": "608ea1350d15796df6a7dba8daaba7caedc17c30",
+      "pr": 12670,
+      "mergedAt": "2026-06-21T12:20:52Z"
+    },
+    {
+      "commit": "011cad7f3a2571c8355e04515ea6c660b3d2f346",
+      "pr": 12697,
+      "mergedAt": "2026-06-21T13:30:09Z"
+    },
+    {
+      "commit": "cda6e8cc79d19b539f2a7de0efa72ad6f8af9b9e",
+      "pr": 12698,
+      "mergedAt": "2026-06-21T13:30:35Z"
+    },
+    {
+      "commit": "895bb520fc18156ddbd01fb3658355c999e1f9c8",
+      "pr": 12699,
+      "mergedAt": "2026-06-21T13:31:18Z"
+    },
+    {
+      "commit": "c84ada9ee32f5d137a9068324fd2fb5e64fcb295",
+      "pr": 12679,
+      "mergedAt": "2026-06-22T12:16:32Z"
+    },
+    {
+      "commit": "933788f2bf391c8955f2f7679c5398e627499415",
+      "pr": 12702,
+      "mergedAt": "2026-06-22T14:40:11Z"
+    },
+    {
+      "commit": "f853f7a4f7e6255445518fec9650fca9e864ddce",
+      "pr": 12664,
+      "mergedAt": "2026-06-22T17:56:19Z"
+    },
+    {
+      "commit": "d38ac79a6719fe43cf8f222864685d31924f2379",
+      "pr": 12696,
+      "mergedAt": "2026-06-22T19:20:57Z"
+    },
+    {
+      "commit": "2bc715ebea25f27aaa62ef326eb7385fb24c8f55",
+      "pr": 12705,
+      "mergedAt": "2026-06-22T19:48:24Z"
+    },
+    {
+      "commit": "8512899e5876915cf8b0950d1076d7360c0487da",
+      "pr": 12706,
+      "mergedAt": "2026-06-22T20:01:58Z"
+    },
+    {
+      "commit": "2aaec438a1b896f9705247277d21bbeb9b40765c",
+      "pr": 12707,
+      "mergedAt": "2026-06-22T20:02:05Z"
+    },
+    {
+      "commit": "269840b228e650052c77bf01141c1f05df1c71af",
+      "pr": 12708,
+      "mergedAt": "2026-06-22T20:02:12Z"
+    },
+    {
+      "commit": "44c7540d769f94c59e0615b679e14dabf3af0a3f",
+      "pr": 12709,
+      "mergedAt": "2026-06-23T17:44:44Z"
+    },
+    {
+      "commit": "b4058b1da52573aa846053305e49553e2aad5835",
+      "pr": 12681,
+      "mergedAt": "2026-06-23T17:45:46Z"
+    },
+    {
+      "commit": "740b02eecb74199eb543fa38fb3adaf7a5ffe36b",
+      "pr": 12715,
+      "mergedAt": "2026-06-23T18:48:44Z"
+    },
+    {
+      "commit": "ac268e368c7a1f411f82502b90e41e426aa2f406",
+      "pr": 12716,
+      "mergedAt": "2026-06-23T18:48:51Z"
+    },
+    {
+      "commit": "0e323f381fa993e0f17d9b1a8ca2ddd652b51ef9",
+      "pr": 12717,
+      "mergedAt": "2026-06-23T18:48:58Z"
+    },
+    {
+      "commit": "2a7b88a9d66564b886c7bba5b80b82f06fc7ed6d",
+      "pr": 12719,
+      "mergedAt": "2026-06-23T18:51:04Z"
+    },
+    {
+      "commit": "1e45d7e3f387c7803a67153139e7e0ccce4415f1",
+      "pr": 12718,
+      "mergedAt": "2026-06-23T18:52:48Z"
+    },
+    {
+      "commit": "4ea7124551cd9f32c105f7823229af9f12763388",
+      "pr": 12720,
+      "mergedAt": "2026-06-23T20:06:17Z"
+    },
+    {
+      "commit": "ef66d879275731a327117405211518e870b7b8df",
+      "pr": 12182,
+      "mergedAt": "2026-06-24T14:10:23Z"
+    },
+    {
+      "commit": "bad64f8607fa8ee23f340c94118109fd5c779cc3",
+      "pr": 12726,
+      "mergedAt": "2026-06-24T16:01:06Z"
+    },
+    {
+      "commit": "028ae3a0cad3586f78faefbc4171c98d5782490f",
+      "pr": 12727,
+      "mergedAt": "2026-06-24T16:01:11Z"
+    },
+    {
+      "commit": "67e3407c04bd5774120da3d7818ab85dc7add8a9",
+      "pr": 12695,
+      "mergedAt": "2026-06-25T21:38:06Z"
+    },
+    {
+      "commit": "1a5a50f2b950b21d817bb3dc8db7b20120162d80",
+      "pr": 12735,
+      "mergedAt": "2026-06-25T22:27:52Z"
+    },
+    {
+      "commit": "2b310c181073d2f30efddd17cdb17e8d954377bc",
+      "pr": 12734,
+      "mergedAt": "2026-06-25T22:27:56Z"
+    },
+    {
+      "commit": "0c9c40e2f712eb8bb8e988005f04044691d1823d",
+      "pr": 12314,
+      "mergedAt": "2026-07-13T15:52:10Z"
+    },
+    {
+      "commit": "326d63f0ec16d344203b3448ebe4c6565e2fff0b",
+      "pr": 12315,
+      "mergedAt": "2026-07-13T15:53:37Z"
+    },
+    {
+      "commit": "a6e5f143d768d4d4932adf649afb0ff759749b10",
+      "pr": 12660,
+      "mergedAt": "2026-07-16T07:30:52Z"
+    },
+    {
+      "commit": "756f528243ef6475e146dae217af4e7cf8359d4f",
+      "pr": 12721,
+      "mergedAt": "2026-07-16T07:40:33Z"
+    },
+    {
+      "commit": "e104defd99f09e957c8556b53e38ee5b5e39c3c5",
+      "pr": 12722,
+      "mergedAt": "2026-07-16T07:42:40Z"
+    },
+    {
+      "commit": "898fe0c67b8f0640cba0de060ec91995baa40f2f",
+      "pr": 12806,
+      "mergedAt": "2026-07-16T20:16:29Z"
+    },
+    {
+      "commit": "75055726b56aa443fa4a2c4da4e42b112bdfb629",
+      "pr": 12807,
+      "mergedAt": "2026-07-16T20:16:34Z"
+    },
+    {
+      "commit": "36634564c9f187c9fdb1ff61706bf0cc5d379747",
+      "pr": 12808,
+      "mergedAt": "2026-07-16T20:16:50Z"
+    },
+    {
+      "commit": "04db2dfaaa1d33b4fa692a538e1a5619c9db83af",
+      "pr": 12809,
+      "mergedAt": "2026-07-16T20:44:03Z"
+    },
+    {
+      "commit": "c7eac7328dca224f04fec3fd901e070c55f2dfc0",
+      "pr": 12810,
+      "mergedAt": "2026-07-16T20:44:10Z"
+    },
+    {
+      "commit": "c44563207b209be41a7b2a2d936852131f014596",
+      "pr": 12811,
+      "mergedAt": "2026-07-16T20:44:16Z"
+    },
+    {
+      "commit": "655924cf3dd9ddeacde8a687e7865bca83d202ed",
+      "pr": 11968,
+      "mergedAt": "2026-07-21T20:14:56Z"
+    },
+    {
+      "commit": "141bb3337102a5012d7a34605c742490cc4e07d2",
+      "pr": 12804,
+      "mergedAt": "2026-07-22T21:41:10Z"
+    },
+    {
+      "commit": "41062334b3088df4b8af101c64b8ec41d396be46",
+      "pr": 12844,
+      "mergedAt": "2026-07-23T12:13:45Z"
+    },
+    {
+      "commit": "f003e3fe88ed0c5b4e772e43cf0ee73477a8271a",
+      "pr": 12855,
+      "mergedAt": "2026-07-24T15:12:20Z"
+    },
+    {
+      "commit": "c54bf8621100573e6e7a35d0885c7706fc3bd168",
+      "pr": 12856,
+      "mergedAt": "2026-07-24T16:11:03Z"
+    },
+    {
+      "commit": "ac8f014a095a47b1cbc97f6795cbdd7e6c790a20",
+      "pr": 12801,
+      "mergedAt": "2026-07-31T18:13:33Z"
+    },
+    {
+      "commit": "9718da274a5dcd23b7bbbea1bef165ba0f1883bc",
+      "pr": 12872,
+      "mergedAt": "2026-07-31T18:57:06Z"
+    },
+    {
+      "commit": "96af23fb662b61ced753038f2c96b4201706241d",
+      "pr": 12871,
+      "mergedAt": "2026-07-31T18:57:16Z"
+    },
+    {
+      "commit": "10f5a7c294e058c16ac0f4ab0e974a516b0f2c99",
+      "pr": 12870,
+      "mergedAt": "2026-07-31T18:57:26Z"
+    },
+    {
+      "commit": "b7e4eaa9819bea42eefd18e0fbcc66228715da59",
+      "pr": 12506,
+      "mergedAt": "2026-08-04T20:24:18Z"
+    },
+    {
+      "commit": "048ff6881dd4d50855f14c35eeb41211c566cd77",
+      "pr": 12942,
+      "mergedAt": "2026-08-04T22:09:21Z"
+    },
+    {
+      "commit": "6d3b3741d2251c8745c7d9aa7caab48554357df3",
+      "pr": 12943,
+      "mergedAt": "2026-08-04T22:09:34Z"
+    },
+    {
+      "commit": "2703b6c6e24f18bd25255390430e59364dddc664",
+      "pr": 12944,
+      "mergedAt": "2026-08-04T22:09:47Z"
+    },
+    {
+      "commit": "21a506376dd10055efa3ff81dc3e7182e2be5da8",
+      "pr": 12846,
+      "mergedAt": "2026-08-13T09:36:06Z"
+    },
+    {
+      "commit": "18dfbd83b5c938696040bdc21b147871153de83c",
+      "pr": 12964,
+      "mergedAt": "2026-08-13T12:44:59Z"
+    },
+    {
+      "commit": "a754be816ed351f7f9cf99568634483db359901c",
+      "pr": 12963,
+      "mergedAt": "2026-08-13T12:45:38Z"
+    },
+    {
+      "commit": "51ec119ace8614e1cc0476d4bd3e2fb78fc480ab",
+      "pr": 12962,
+      "mergedAt": "2026-08-13T12:46:01Z"
+    },
+    {
+      "commit": "15a06406fba2ec2295ce8ae2ac2a90ed60075cf9",
+      "pr": 12953,
+      "mergedAt": "2026-08-17T18:27:15Z"
+    },
+    {
+      "commit": "d8c4267d781c7604e5ccda2032b1bb8346b38d04",
+      "pr": 12968,
+      "mergedAt": "2026-08-17T19:04:58Z"
+    },
+    {
+      "commit": "c6b273647be492928a359e7f014e00b49d9ca5fe",
+      "pr": 12969,
+      "mergedAt": "2026-08-17T19:05:07Z"
+    },
+    {
+      "commit": "15889eec60b9db449edb7e0ac4a62f860fbc1f47",
+      "pr": 12970,
+      "mergedAt": "2026-08-17T19:05:17Z"
+    },
+    {
+      "commit": "1e4f135c7451d9205c802ebfd4f1cd9fef3e7dc0",
+      "pr": 12791,
+      "mergedAt": "2026-08-17T22:08:12Z"
+    },
+    {
+      "commit": "b37674a2a0a8c41da28e46eee64038a2345166fc",
+      "pr": 12867,
+      "mergedAt": "2026-08-17T22:10:55Z"
+    },
+    {
+      "commit": "48a9343bad77fafaa1d9f6fe60a6f0d650edcff9",
+      "pr": 12971,
+      "mergedAt": "2026-08-18T11:38:54Z"
+    },
+    {
+      "commit": "810f4256eabdd81359ef7f1cee02c0753ec9a610",
+      "pr": 12972,
+      "mergedAt": "2026-08-18T11:39:02Z"
+    },
+    {
+      "commit": "c04722198525efceb926cf98dde5d0617f0b5718",
+      "pr": 12973,
+      "mergedAt": "2026-08-18T11:39:11Z"
+    },
+    {
+      "commit": "996efc108f9c6b037b4e50055a1aae5d2d23e28c",
+      "pr": 12974,
+      "mergedAt": "2026-08-18T11:39:25Z"
+    },
+    {
+      "commit": "a7380bf60682c71136d8196767d63b73f1117cbe",
+      "pr": 12975,
+      "mergedAt": "2026-08-18T11:39:37Z"
+    },
+    {
+      "commit": "8f9eba764edc1c951506283dfe8c3b426cc0e034",
+      "pr": 12976,
+      "mergedAt": "2026-08-18T11:39:48Z"
+    },
+    {
+      "commit": "3d8bdc92c0471fcc02946b526e1cd545ed8c5c88",
+      "pr": 12837,
+      "mergedAt": "2026-08-20T15:18:58Z"
+    },
+    {
+      "commit": "106efb527db75e788039876b85f5b7d864c94049",
+      "pr": 12985,
+      "mergedAt": "2026-08-20T15:58:35Z"
+    },
+    {
+      "commit": "1dfddb29a9c2fbe8dc52c77449b5fbceb6f24c34",
+      "pr": 12986,
+      "mergedAt": "2026-08-20T15:58:40Z"
+    },
+    {
+      "commit": "c145350d318f982bc546c20c015470cb5f532eee",
+      "pr": 13021,
+      "mergedAt": "2026-08-28T15:30:14Z"
+    },
+    {
+      "commit": "88f49573970a6cee407a43344d807d68965f3305",
+      "pr": 12633,
+      "mergedAt": "2026-08-28T15:47:59Z"
+    },
+    {
+      "commit": "ed04c9ef61fffb6ee05ebbedb230f2e9d1e3cd5e",
+      "pr": 13025,
+      "mergedAt": "2026-08-28T16:14:26Z"
+    },
+    {
+      "commit": "b3b0755a3421b20bc0ad77023ecc0ee7e4bc68e8",
+      "pr": 13029,
+      "mergedAt": "2026-08-28T16:57:41Z"
+    },
+    {
+      "commit": "1d10610b886173c344e7c362da30d2c2bf1bd805",
+      "pr": 13027,
+      "mergedAt": "2026-08-28T16:57:46Z"
+    },
+    {
+      "commit": "ac20e70beb2eb7f7360be98cffe4d4bb834632dd",
+      "pr": 13028,
+      "mergedAt": "2026-08-28T16:57:52Z"
+    },
+    {
+      "commit": "847cbb19be63d484cbe418d72c05cf034b0a3d1d",
+      "pr": 13030,
+      "mergedAt": "2026-08-28T16:58:13Z"
+    },
+    {
+      "commit": "dbd6a0eb080aa3b19ac91e70138ed68c4824257b",
+      "pr": 13031,
+      "mergedAt": "2026-08-28T16:58:17Z"
+    },
+    {
+      "commit": "cbf86768c5bb410ffb6a7d7b315446542eb9bc41",
+      "pr": 13032,
+      "mergedAt": "2026-08-28T16:58:20Z"
+    },
+    {
+      "commit": "888cd83ec9b08feb3385160f6681bc792117d690",
+      "pr": 13049,
+      "mergedAt": "2026-09-02T15:27:45Z"
+    },
+    {
+      "commit": "ac858d981e0497f0be0bf728ba870aca5d413276",
+      "pr": 13048,
+      "mergedAt": "2026-09-02T16:02:54Z"
+    },
+    {
+      "commit": "0cf759a39705548dc9467c58fefde0f312e06064",
+      "pr": 13059,
+      "mergedAt": "2026-09-02T16:11:11Z"
+    },
+    {
+      "commit": "6d29e2511175d9b51a3263bc38dd9973519dbc8c",
+      "pr": 13060,
+      "mergedAt": "2026-09-02T16:11:16Z"
+    },
+    {
+      "commit": "a72b1d770ff1fcae514d9d4f21dfc1af4ec826aa",
+      "pr": 13056,
+      "mergedAt": "2026-09-02T16:30:32Z"
+    },
+    {
+      "commit": "265fdc1a297499c3f219d459d5fd807fd3cfacd8",
+      "pr": 13058,
+      "mergedAt": "2026-09-02T16:58:24Z"
+    },
+    {
+      "commit": "c52d8cccbbd39479e0f9ebec1f602b91922ac9ca",
+      "pr": 13057,
+      "mergedAt": "2026-09-02T17:01:48Z"
+    },
+    {
+      "commit": "8e5b63e61b759ba794ef24737080174764553ea6",
+      "pr": 13061,
+      "mergedAt": "2026-09-02T17:44:08Z"
+    },
+    {
+      "commit": "8890585961ed1005e965964b9c565cb5acc07b6b",
+      "pr": 13062,
+      "mergedAt": "2026-09-02T17:44:16Z"
+    },
+    {
+      "commit": "71efc04a189661999d97f7cf723d2c1cdcd564a9",
+      "pr": 13063,
+      "mergedAt": "2026-09-02T17:44:25Z"
+    },
+    {
+      "commit": "f97a68dc8cd5b2e5c9160baae4610672f9a07eb0",
+      "pr": 13069,
+      "mergedAt": "2026-09-02T17:46:55Z"
+    },
+    {
+      "commit": "7f7f3a93eaf39e1425d0302205a4611cae075dba",
+      "pr": 13070,
+      "mergedAt": "2026-09-02T17:47:01Z"
+    },
+    {
+      "commit": "6c998e409ab01a2d35b384ba7b79959b51543879",
+      "pr": 13071,
+      "mergedAt": "2026-09-02T22:10:53Z"
+    },
+    {
+      "commit": "a93a089d3712e236c433fc5849b344445c803da5",
+      "pr": 13072,
+      "mergedAt": "2026-09-03T07:44:35Z"
+    },
+    {
+      "commit": "6ed661daf8f1d2a20c5805f4f79628478b97c7d4",
+      "pr": 13073,
+      "mergedAt": "2026-09-03T11:48:32Z"
+    },
+    {
+      "commit": "8dd555e8e8c28b074c28b8dd94080066bcc2dc1b",
+      "pr": 13074,
+      "mergedAt": "2026-09-03T11:48:39Z"
+    },
+    {
+      "commit": "78ebb6dd5cce05c6094dfa566a43180e21d34eba",
+      "pr": 13075,
+      "mergedAt": "2026-09-03T11:48:45Z"
+    },
+    {
+      "commit": "cdbb69db0409180f868451757dad70721f07dc17",
+      "pr": 13067,
+      "mergedAt": "2026-09-03T13:48:49Z"
+    },
+    {
+      "commit": "f2898387948707e28f0af06b44ea848288563a18",
+      "pr": 13066,
+      "mergedAt": "2026-09-03T13:49:33Z"
+    },
+    {
+      "commit": "445eee58275c067c1e062840b5117ca7e804813a",
+      "pr": 13055,
+      "mergedAt": "2026-09-03T14:44:38Z"
+    },
+    {
+      "commit": "1eb055edc4cd31ccfb5328e0c60e6fa38af753ee",
+      "pr": 13068,
+      "mergedAt": "2026-09-03T15:32:38Z"
+    },
+    {
+      "commit": "64b0832f425a6ee2afadbbe683a06fc69a9bd076",
+      "pr": 13064,
+      "mergedAt": "2026-09-03T16:33:02Z"
+    },
+    {
+      "commit": "28aa466e61679097a27e4c61b439e9ef1f4c14a6",
+      "pr": 13080,
+      "mergedAt": "2026-09-03T17:14:13Z"
+    },
+    {
+      "commit": "f0db7dc56015550d68207a225c8589f51c2dc06c",
+      "pr": 13081,
+      "mergedAt": "2026-09-03T17:14:31Z"
+    },
+    {
+      "commit": "4fac29a85ee6455fdfda3e8c9ea21e0f75923902",
+      "pr": 13077,
+      "mergedAt": "2026-09-03T22:00:30Z"
+    },
+    {
+      "commit": "b01939f317674258f571e5453ac45ffe25932dc3",
+      "pr": 13078,
+      "mergedAt": "2026-09-03T22:00:35Z"
+    },
+    {
+      "commit": "5c33b3f7f651c9b80eb934271b14e7d84df69f81",
+      "pr": 13079,
+      "mergedAt": "2026-09-03T22:00:42Z"
+    },
+    {
+      "commit": "90618921be010b7e9aad1c988d20203f8b629a31",
+      "pr": 13085,
+      "mergedAt": "2026-09-08T14:49:56Z"
+    },
+    {
+      "commit": "d0a8fed267ee3393b86118364a3e4bc8cf235bf6",
+      "pr": 13095,
+      "mergedAt": "2026-09-08T15:35:40Z"
+    },
+    {
+      "commit": "5183181add9792b4f027646116a796240437094b",
+      "pr": 13094,
+      "mergedAt": "2026-09-08T15:35:50Z"
+    },
+    {
+      "commit": "9b25016fa75ae4400028f002061e597d29789fa4",
+      "pr": 13097,
+      "mergedAt": "2026-09-08T17:46:37Z"
+    },
+    {
+      "commit": "fa948e542443dbb455bf8ff65c2b4b79101ba97d",
+      "pr": 13090,
+      "mergedAt": "2026-09-11T19:23:35Z"
+    },
+    {
+      "commit": "2423d79feb48faf09cf4921425e55407e44b759d",
+      "pr": 13100,
+      "mergedAt": "2026-09-11T20:45:19Z"
+    },
+    {
+      "commit": "6340d0b86523fd33e473634ec30d0996ee0223a9",
+      "pr": 13101,
+      "mergedAt": "2026-09-11T20:45:23Z"
+    },
+    {
+      "commit": "6f5588f4682534bb57a2e5d7a2abea900a9de1e2",
+      "pr": 13102,
+      "mergedAt": "2026-09-11T20:45:32Z"
+    },
+    {
+      "commit": "cc1d87c089207246ab1b374185befff93d9438a1",
+      "pr": 13109,
+      "mergedAt": "2026-09-14T14:49:24Z"
+    },
+    {
+      "commit": "7ec67c22ec4a6d33a76aee51317241a4c5dee8d0",
+      "pr": 13111,
+      "mergedAt": "2026-09-14T15:31:04Z"
+    },
+    {
+      "commit": "9fd121bd227ebe3a0ff5800d0d2bf32eb00aa8e5",
+      "pr": 13110,
+      "mergedAt": "2026-09-14T15:31:15Z"
+    },
+    {
+      "commit": "cedbe1821a3de3417c19125a4578e25ae45227ae",
+      "pr": 13112,
+      "mergedAt": "2026-09-14T16:00:45Z"
+    },
+    {
+      "commit": "1a7328d3126f639a9923ca4335b276bf56c1234d",
+      "pr": 13113,
+      "mergedAt": "2026-09-14T18:01:29Z"
+    },
+    {
+      "commit": "47b67169200c2c6fb3dac127f376b047d8faa8d0",
+      "pr": 13117,
+      "mergedAt": "2026-09-14T19:11:17Z"
+    },
+    {
+      "commit": "17f8103cf56c69dc0f42eb87fe8093879f241f85",
+      "pr": 13116,
+      "mergedAt": "2026-09-14T19:11:22Z"
+    },
+    {
+      "commit": "0ceba0fe4b1cd5527a4b5fb7f4d195e783f5f4ec",
+      "pr": 13115,
+      "mergedAt": "2026-09-14T19:11:25Z"
+    },
+    {
+      "commit": "f9fe9434c24305e811d79da6b121b96b974c7731",
+      "pr": 11852,
+      "mergedAt": "2026-09-17T21:05:13Z"
+    },
+    {
+      "commit": "a27b907bc532b1ce34c451358b49d7e540efe508",
+      "pr": 12499,
+      "mergedAt": "2026-10-07T16:40:15Z"
+    },
+    {
+      "commit": "f20b8a6e19fc4295988917549ff1a8d397d425a4",
+      "pr": 12848,
+      "mergedAt": "2026-10-07T17:09:54Z"
+    },
+    {
+      "commit": "3413c02c3fbecd68c84750c36f20c2193bb3ea14",
+      "pr": 12950,
+      "mergedAt": "2026-10-09T13:46:23Z"
+    },
+    {
+      "commit": "9dd1fbb9a5e353c9cbe36aeb191334a1342d5e78",
+      "pr": 13144,
+      "mergedAt": "2026-10-09T13:48:05Z"
+    },
+    {
+      "commit": "c2d6e9a2b985400469b3f057b0441c032ed36b86",
+      "pr": 12841,
+      "mergedAt": "2026-10-09T14:43:00Z"
+    },
+    {
+      "commit": "5664becd1e8471116c80aebaa3615ff28b2ffb29",
+      "pr": 13194,
+      "mergedAt": "2026-10-09T15:50:36Z"
+    },
+    {
+      "commit": "86c28e7bc2354e1953b3e01c6dd172f6d6278465",
+      "pr": 13088,
+      "mergedAt": "2026-10-09T15:55:57Z"
+    },
+    {
+      "commit": "31e1f2ec1c5b3413bbb02045bcc5445a50d72e1d",
+      "pr": 13098,
+      "mergedAt": "2026-10-09T16:08:08Z"
+    },
+    {
+      "commit": "de3b0536d3ef9b11edc739f8160b5016fd740cda",
+      "pr": 13213,
+      "mergedAt": "2026-10-12T16:56:25Z"
+    },
+    {
+      "commit": "5f92230e22228888839c48470d7cad92bc984921",
+      "pr": 12473,
+      "mergedAt": "2026-10-13T16:46:36Z"
+    },
+    {
+      "commit": "622fc02e14914a990eba0bc175c2f5dfecf702de",
+      "pr": 12864,
+      "mergedAt": "2026-10-15T15:46:42Z"
+    },
+    {
+      "commit": "17a631f35ece8d5b08715720b5bc388f33d55ad5",
+      "pr": 13256,
+      "mergedAt": "2026-10-28T14:23:29Z"
+    },
+    {
+      "commit": "cdca42ae64915f5766dac381ed93bc4360dfd917",
+      "pr": 2384,
+      "mergedAt": "2026-10-29T14:35:02Z"
+    },
+    {
+      "commit": "bbb7e27a5f4593f75cbb0a92ad49d40050e9132d",
+      "pr": 13231,
+      "mergedAt": "2026-10-30T19:18:29Z"
+    },
+    {
+      "commit": "caabbb950bae5e9d05eb6b6c9d17cf2c4913a2c4",
+      "pr": 12424,
+      "mergedAt": "2026-11-04T18:18:50Z"
+    },
+    {
+      "commit": "ef95eb4edd924854b98ce5c6f9712114f2dda421",
+      "pr": 12861,
+      "mergedAt": "2026-11-10T14:21:04Z"
+    },
+    {
+      "commit": "2d991b4832bb8b91dfba4c499a916c55d88681e1",
+      "pr": 12961,
+      "mergedAt": "2026-11-11T17:26:30Z"
+    },
+    {
+      "commit": "c6ee9a1f9defa2270ab553b1a9f89181da424cb7",
+      "pr": 13339,
+      "mergedAt": "2026-11-12T20:46:41Z"
+    },
+    {
+      "commit": "f7a495762b5fc8a95e148ce0746112110f6232f1",
+      "pr": 13355,
+      "mergedAt": "2026-11-12T21:55:48Z"
+    },
+    {
+      "commit": "3072f5e6f4bb43e19c4c7616287d129d0ba9310f",
+      "pr": 13352,
+      "mergedAt": "2026-11-13T17:29:43Z"
+    },
+    {
+      "commit": "eed37d81f43524cd6d24c40cd5fea002a66dba8f",
+      "pr": 12847,
+      "mergedAt": "2026-11-13T17:33:36Z"
+    },
+    {
+      "commit": "3d22dcb3a595ee78394875c75a5a746d634106f0",
+      "pr": 13268,
+      "mergedAt": "2026-11-13T18:24:38Z"
+    },
+    {
+      "commit": "7ad52048c3143f161f6cb8ad93b15243aad3913f",
+      "pr": 13238,
+      "mergedAt": "2026-11-20T20:27:52Z"
+    },
+    {
+      "commit": "d8988611d5c3ed08fc84dd679cb933ccc77cbf0a",
+      "pr": 12956,
+      "mergedAt": "2026-11-30T20:54:51Z"
+    }
+  ],
+  "samplingRule": "systematic every k-th merged PR sorted by (mergedAt, pr), k = ceil(population / target)",
+  "window": {
+    "from": "2025-12-01T00:00:00Z",
+    "to": "2026-11-30T23:59:59Z"
+  },
+  "minimumCorpusSize": 300,
+  "notes": "M5 replay corpus, registered 2026-12-14 (DEVIATION: global-config exclusion skipped (strict population 284 < 300 floor, 126 would be excluded); population source main, not worktree HEAD); source main@7f14f4792e69; repro: --rev main --date 2026-12-14 --skip-global-config-exclusion; population 410; target 410; k 1; sampled 410; exclusions: globalConfig 0, unbuildable 0, alreadyInManifest 0 (fresh registration); reachability: 138/410 sampled entries are not ancestors of HEAD; blastReFrom HEAD"
+}
