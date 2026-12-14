@@ -266,11 +266,22 @@ selective Test Affected 4m31s (PR #26, run `49119540425`) and full-reactor
 Test Affected fallback 40:59 min (PR #25, run `49114358378`, completed with
 failure: legacy baseline rejected, 2 test failures).
 
+Added 2026-12-14 (Actions history, `vins01-4science/DSpace`):
+
+| Workflow | Run | Wall clock |
+| --- | --- | --- |
+| Test Affected, UT selective | `49119540425` | 4m31s |
+| Test Affected, IT selective | `49122750106` | 4m53s |
+| Test Affected, plan generation (1 candidate) | `49238557339` | 3m34s |
+| Test Affected, rollback (plan off) | `49239443796` | 5m10s |
+| Shadow replay (36-min job timeout not hit) | `49239263881` | 36m15s |
+| Merge patch | `49122315312` | 64m02s (patch job 51m53s) |
+
 Still missing:
 
-- Wall-clock duration of the merge patch.
 - Fallback frequency across PR runs.
 - Cost of the 2.78× artifact-size growth on upload/download time and quota.
+- First-feedback time per phase (job-level durations only, no step breakdown).
 
 The local regression harness is not blocked. At HEAD `a25a9415455`,
 run sequentially on 2026-12-14 (exit code in parentheses):
@@ -279,13 +290,16 @@ run sequentially on 2026-12-14 (exit code in parentheses):
 | --- | --- |
 | `bash tools/test-graph/tests/run-index-checks.sh` | 167 passed, 0 failed (0) |
 | `bash tools/test-graph/tests/run-spring-annotation-checks.sh` | 8 passed, 0 failed (0) |
-| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED, 207 PASS lines (0) |
+| `bash tools/test-graph/tests/run-module-identity-checks.sh` | 41 passed, 0 failed (0) |
+| `bash tools/test-graph/tests/run-plan-ci-checks.sh` | 51 passed, 0 failed (0) |
+| `bash tools/test-graph/tests/run-shadow-workflow-checks.sh` | 57 passed, 0 failed (0) |
+| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED, 359 PASS lines (0) |
 | `bash tools/test-graph/tests/run-merge-patch-checks.sh` | merge-patch probe: all checks passed (0) |
 
-The scheduler JUnit suite has 525 tests with 0 failures, 0 errors and 0 skips
-(`mvn -f tools/test-graph/pom.xml test`, re-executed on the merged tree
-2026-12-14). Running the three harnesses concurrently produced one transient
-`R2 affected.sh run crashed` in an earlier pass; the root cause was not
+The scheduler JUnit suite has 578 tests with 0 failures, 0 errors and 0 skips
+(`mvn -f tools/test-graph/pom.xml test`, merged tree 2026-12-14). Running the
+three harnesses concurrently produced one transient `R2 affected.sh run
+crashed` in an earlier pass; the root cause was not
 investigated and it is not reproduced by sequential runs. G6 passes in the
 current worktree.
 

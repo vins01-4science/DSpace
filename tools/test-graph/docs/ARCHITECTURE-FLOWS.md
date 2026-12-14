@@ -150,7 +150,7 @@ flowchart TD
   classDef decision fill:#fef9c3,stroke:#ca8a04,color:#0f172a
   classDef artifact fill:#f1f5f9,stroke:#475569,color:#0f172a
 
-  A["PR event: opened,<br/>synchronize, reopened, labeled"]:::artifact --> B["decide: count shadow<br/>runs this month"]:::shadow
+  A["Test Affected completed<br/>(workflow_run) or shadow label"]:::artifact --> B["decide: count shadow<br/>reports this month"]:::shadow
   B --> C{"shadow label OR<br/>SHADOW_VALIDATION=true OR<br/>10% sample (PR number<br/>modulo 100 is 0-9)?"}:::decision
   C -- "no" --> C0["run=false<br/>shadow job skipped"]:::artifact
   C -- "yes" --> D{"cap 20/month reached<br/>and not labeled?"}:::decision
@@ -167,7 +167,7 @@ flowchart TD
   L -- "no" --> L0["No bound published<br/>(inconclusive)"]
   L -- "yes" --> M["ShadowReportCommand<br/>recall + Clopper-Pearson<br/>95% lower bound"]:::shadow
   M --> N["shadow-report.json<br/>+ shadow-summary.txt"]:::artifact
-  L0 --> O["Upload shadow-validation-report<br/>always, 14 d"]:::artifact
+  L0 --> O["Upload shadow-validation-report<br/>always, 90 d"]:::artifact
   N --> O
   H0 --> O
   O --> P["Fail-open: every job is<br/>continue-on-error, never a gate"]:::shadow
@@ -232,9 +232,9 @@ flowchart LR
 
 ### Shadow Validation (PR) - `shadow-validation.yml`
 
-- **When it runs:** `pull_request` opened/synchronize/reopened/labeled, serialized by concurrency, only for the labeled, variable-forced or 10% sampled PRs, with a 20-runs/month cap (the `shadow` label overrides the cap).
+- **When it runs:** `workflow_run` when Test Affected completes (the replay then finds its artifacts), plus `pull_request` labeled for the manual `shadow` path; serialized by concurrency, only for the labeled, variable-forced or 10% sampled PRs, with a 20-runs/month cap counted from published shadow reports (the `shadow` label overrides the cap).
 - **What it decides:** whether the selective artifact can be replayed at all, whether the full reference is complete enough to publish a recall bound, and whether any blocking false negative exists.
-- **What it produces:** `shadow-validation-report` (14 d) with report, summary, full results, reference status, rerun results, Maven log and the selective plan/results; never a required check.
+- **What it produces:** `shadow-validation-report` (90 d) with report, summary, full results, reference status, rerun results, Maven log and the selective plan/results; never a required check.
 
 ### Tooling guards
 
@@ -274,8 +274,8 @@ flowchart LR
 | merge-patch | Aggregate | not skipped | Baseline + deltas (deltas only on a full reactor), prune stale keys | `run.sh aggregate` | `root-index.sqlite` | Exit 3 -> keep baseline, no publish; other -> red |
 | merge-patch | Publish | `index_ok=true` | Validate, stamp HEAD, upload | `run.sh validate`, `actions/upload-artifact` | `impact-index` (90 d) | Not published otherwise |
 | merge-patch | Final gate | `tests_ok=false` | Fail after publication, independently of the index outcome | inline `if:` | red job | Test failure |
-| shadow-validation | Decide | PR event | Label OR variable OR 10% sample; 20/month cap unless labeled | inline SHADOW decision body | `run` output | Count failure -> 0 used |
-| shadow-validation | Download selective | `run=true` | Latest Test Affected run for the same head | `gh run download` | plan + results | Missing -> not measured |
+| shadow-validation | Decide | Test Affected completed or label | Label OR variable OR 10% sample; 20/month cap unless labeled | inline SHADOW decision body | `run` output | Count failure -> 0 used |
+| shadow-validation | Download selective | `run=true` | Test Affected artifacts from the completed run (PR context resolved from the payload/API) | `gh run download <run-id>` | plan + results | Missing -> not measured |
 | shadow-validation | Full reference | selective available | Same full-reactor invocation as the gate, fail-at-end, 360 min | `mvn -fae install -P-assembly` | `maven-full.log`, exit code | Failure recorded, never blocking |
 | shadow-validation | Record reference | selective available | Normalize reports and reactor status | `shadow-reference.py` | `full-results.json`, `reference-status.json` | Incomplete -> no bound |
 | shadow-validation | Rerun failures | selective available | One rerun for flaky evidence | `shadow-reference.py` | `rerun-results.json` | - |

@@ -3,16 +3,8 @@
 - **Date:** 2026-12-14
 - **Branch:** `task/test-class-graph-phase0` (tracks
   `vins-fork/task/test-class-graph-phase0`)
-- **Tip:** code tip `a25a9415455` (the M2-M6 feature branches and fixes
-  merged on top of `1a790baa8c6`), plus documentation commits on top (HEAD).
-  The branch was force-pushed to `vins-fork` on 2026-12-13, dropping the two
-  throwaway probe commits `5a98b153c6f`, `dcb5cb773fe` from the remote. The
-  GitHub evidence sections below were measured at the
-  `9d7ce0099f3`/`1a790baa8c6` snapshot; no new GitHub run was made for this
-  pass.
-- **Working tree:** the documentation changes of this pass are committed;
-  untracked local notes: `A2-REFERENCES.md`, `ROUND3-ADVERSARIAL-REVIEW.md`,
-  `ROUND4-FIX-PLAN.md` at the root and `tools/test-graph/docs/HANDOFF.md`
+- **Tip:** the six workstreams of the 2026-12-14 parallel TDD batch are merged on top of `e525600a664` (MF-20, MF-10, M4 resources, M3/M6 CI hardening, M1 L105 module identity, M5 corpus), plus this docs pass. Nothing was pushed in the batch; the remote `vins-fork` tip was `3e99084eac7` at its start. The GitHub evidence sections below were measured at the `9d7ce0099f3`/`1a790baa8c6` snapshot or later runs cited inline.
+- **Working tree:** clean except the untracked local notes `A2-REFERENCES.md`, `ROUND3-ADVERSARIAL-REVIEW.md`, `ROUND4-FIX-PLAN.md` at the root (user work; do not delete).
 - **Latest baseline artifact:** format-v1 `impact-index` from run `49113938816`
   (SUCCESS, ~16 min, tip `9d7ce0099f3`): `root-index.sqlite` 51,650,560 bytes,
   `meta.format_version=1`, `PRAGMA user_version=1`, 5,184 tests, 27,975 class
@@ -25,12 +17,12 @@
 | Milestone | Status | Verified state and what is missing (2026-12-14) |
 | --- | --- | --- |
 | M0 Baseline | **PARTIAL** | `BASELINE.md` §§1-9; inspections done. **Missing:** CI timings, analysis-vs-bootstrap measurement, recall/selection-ratio baseline, packaging decision record, savings target/go-no-go (`PLAN.md` M0 L68-L72; MF-05). M1-M6 shipped while the gate is open. |
-| M1 Execution plan model | **PARTIAL** | Plan model, serializer, validator, builder and `PlanCommand` (19 tests) delivered. **Missing:** the packaging model decided in M0 (L104); `TestGraph` consuming `(module, FQCN)` directly - `PlanCommand` reads the `affected.sh` CSV sidecars and the workflow re-derives modules with `find` (L105). |
-| M2 Speculative scheduler | **PARTIAL** | `SpeculativeScheduler`, `WaveExecutor` (pool-dispatch overloads with independent UT/IT capacities), `CandidateMerger`, `MavenTestRunner`/`MavenRunnerAdapter` + tests; MF-09 is fixed in the scheduler (per-class verdicts, purge, confinement, 64 MB cap). **Missing:** fast/deep selection and asynchronous analysis orchestration (L179-L182). It now has a production caller through `ExecuteCommand` (M6, sequential dispatch). |
-| M3 Historical intelligence | **PARTIAL** | `TestHistoryRepository` (separate SQLite, versioned schema, 22 tests), `FlakyTestAnalyzer`, `RiskScorer`, `PriorityCalculator` (now SPEC §5.3 `Risk/max(duration,min)`), `RiskEnrichmentStage`, `RetentionPolicy`; the scheduler ranks each wave by priority and deprioritizes flaky tests without ever excluding them; `ExecuteCommand --history/--retention` is the production caller. **Missing:** `test-affected.yml` does not pass `--history`; the service-criticality data source is undecided; history survival across the weekly index rebuild is not wired. |
-| M4 Parallel/resource-aware | **PARTIAL** | `WorkerPool`, `ModuleExecutionGroup`, `ResourceDescriptor`, `ResourceLockManager`, `ResourceResolver`, `ReportAggregator` + tests; `WaveExecutor` has pool-dispatch overloads (validating wave capacity up front, optionally injecting locks/resolver) and aggregates Surefire/Failsafe reports through the shared `TestReportLocator`. **Missing:** shared IT resource identification (no production resolver), the IT collision DoD validation (L329), reproducibility under parallelism (L304), `-T`; `ExecuteCommand` uses the sequential dispatch (no pool config) and the scheduler keeps its drain lock deliberately (documented in the class javadoc, `9f09d0a8500`). |
-| M5 Metrics/shadow/replay | **PARTIAL** | All 13 SPEC §11 metrics computed, `RecallStatistics`, `ShadowComparison`, `CorpusManifest`, `ReplayHarness`, `ShadowReportCommand`, `VALIDATION-PROTOCOL.md`, `.github/workflows/shadow-validation.yml` (10% sample, 20 runs/month cap, 360-min timeout, fail-open) + tests. **Missing:** a real corpus execution and measured recall, the M5 DoD (0 unexplained FN, 99% Clopper-Pearson bound). No live shadow run has been made. |
-| M6 CI rollout | **PARTIAL** | `TEST_GRAPH_PLAN` (default `false`), plan generation + artifact upload, AC01/AC02 probes, and the plan consumer: `ExecuteCommand` executes the plan through `WaveExecutor` + `MavenTestRunner`, writes results/metrics JSON atomically and uploads them; the plan path implements the all-runs-execute failure policy (commits `9ca8ab778e8`, `c2bfde9893d`, `c8bbfabe8f0`). The provenance work landed: diff base is the index `built-from` when verifiable (unioned with the PR base), with loud fallbacks, and `gate-integrity`'s non-role is documented (`21632a5dba0`). **Missing:** live enablement/verification, cancellation/retry validation (L418); the legacy arms still run. |
+| M1 Execution plan model | **PARTIAL** | Plan model, serializer, validator, builder and `PlanCommand` (29 tests) delivered. `TestGraph` now carries module identity in an additive `test_modules` table (format stays 1) and `PlanCommand --selection-graph` consumes it, with a sidecar fallback for moduleless rows. **Missing:** the packaging model decided in M0 (L104); the workflow still groups with `find` until it is wired to the new selection path. |
+| M2 Speculative scheduler | **PARTIAL** | `SpeculativeScheduler`, `WaveExecutor` (pool-dispatch overloads with independent UT/IT capacities), `CandidateMerger`, `MavenTestRunner`/`MavenRunnerAdapter` + tests; MF-09 is fixed in the scheduler (per-class verdicts, purge, confinement, 64 MB cap); MF-10 is fixed (Errors propagate in both paths, interruptible drain lock, deterministic tests). **Missing:** fast/deep selection and asynchronous analysis orchestration (L179-L182). It now has a production caller through `ExecuteCommand` (pool-capable dispatch). |
+| M3 Historical intelligence | **PARTIAL** | `TestHistoryRepository` (separate SQLite, versioned schema, 22 tests), `FlakyTestAnalyzer`, `RiskScorer`, `PriorityCalculator` (SPEC §5.3 `Risk/max(duration,min)`), `RiskEnrichmentStage`, `RetentionPolicy`; the scheduler ranks each wave by priority and deprioritizes flaky tests without ever excluding them; `ExecuteCommand --history/--retention` is the production caller, records each run's verdicts and the CI plan path now downloads, passes and re-uploads the history artifact (MF-19). **Missing:** per-testcase durations (durations are per Maven group); the service-criticality data source is undecided. |
+| M4 Parallel/resource-aware | **PARTIAL** | `WorkerPool`, `ModuleExecutionGroup`, `ResourceDescriptor`, `ResourceLockManager`, `DSpaceIntegrationResourceResolver` (production), `ReportAggregator` + tests; `WaveExecutor` pool-dispatch overloads validate wave capacity up front and inject locks/resolver; `ExecuteCommand` exposes `--workers/--it-workers`, uses the pool with locks when set and validates the UT/IT split before running; mixed UT+IT groups of one module serialize on its `target/`. The IT-collision suite and the reproducibility test (same plan, parallel vs sequential, byte-identical results) are in place. **Missing:** a live parallel CI run (in-process proof only), `-T`, per-group workspaces (isolation is by locking). |
+| M5 Metrics/shadow/replay | **PARTIAL** | All 13 SPEC §11 metrics computed, `RecallStatistics`, `ShadowComparison`, `CorpusManifest`, `ReplayHarness`, `ShadowReportCommand`, `VALIDATION-PROTOCOL.md`, `.github/workflows/shadow-validation.yml` (10% sample, 20 runs/month cap, 360-min timeout, fail-open) + tests; MF-20 is fixed (`workflow_run` on Test Affected completion, budget by published report). One live shadow replay ran on 2026-12-14 and the corpus manifest is registered (410 entries, protocol DEVIATION labelled: strict derivation gives 284 < 300 floor). **Missing:** replay over the corpus, measured recall and the M5 DoD (0 unexplained FN, 99% Clopper-Pearson bound). |
+| M6 CI rollout | **PARTIAL** | `TEST_GRAPH_PLAN` (default `false`), plan generation + artifact upload, AC01/AC02 probes, and the plan consumer: `ExecuteCommand` executes the plan through `WaveExecutor` + `MavenTestRunner`, writes results/metrics JSON atomically and uploads them; the plan path implements the all-runs-execute failure policy (commits `9ca8ab778e8`, `c2bfde9893d`, `c8bbfabe8f0`). Provenance: diff base is the index `built-from` when verifiable (unioned with the PR base), with loud fallbacks (`21632a5dba0`). Plan/execute/history steps have step-level timeouts, a per-PR concurrency group, and a cancellation/retry test (L417/L418); test history persists across runs. **Missing:** live enablement/verification, merge-patch and full-suite fallback pickup with a v1 baseline (MF-11), artifact source/branch provenance validation (L409); the legacy arms still run. |
 
 ## Remaining work vs PLAN/SPEC (2026-12-14)
 
@@ -40,15 +32,18 @@ mapping in `TRACEABILITY.md` §5-§6, findings in `OPEN-FINDINGS.md`.
 1. **M0 gate is open.** No analysis-vs-bootstrap report, recall baseline,
    packaging decision or savings target; M1-M6 shipped anyway (PLAN M0 L68-L72,
    DoD L92; MF-05).
-2. **Shadow validation is not measured.** The replay harness, the shadow
-   report CLI and `shadow-validation.yml` exist, but no corpus has been
-   executed, no recall bound is published, and the M5 DoD (0 unexplained FN,
-   99% Clopper-Pearson bound) is unproven (SPEC §11-SHADOW/CORPUS/GATE, AC10;
-   PLAN M5 L346-L351).
-3. **Shared IT resources are not identified and IT collisions are not
-   validated.** `ResourceResolver` has no production implementation, the plan
-   consumer injects no resource locks, and the M4 DoD (L329) has no validation
-   suite (PLAN M4 L298, L304, L329; AC08).
+2. **Shadow validation is not measured yet.** The replay harness, the shadow
+   report CLI and `shadow-validation.yml` exist, the trigger race is fixed and
+   the corpus is registered (410 entries, protocol DEVIATION labelled), but no
+   replay over that corpus has been executed, no recall bound is published,
+   and the M5 DoD (0 unexplained FN, 99% Clopper-Pearson bound) is unproven
+   (SPEC §11-SHADOW/CORPUS/GATE, AC10; PLAN M5 L346-L351). The protocol
+   deviation needs a user ratification.
+3. **Resource-aware execution is proven in-process only.** Shared IT
+   resources are modelled by `DSpaceIntegrationResourceResolver`, the plan
+   consumer injects locks with `--workers/--it-workers`, and the collision and
+   reproducibility suites exist; a live parallel CI run (isolated `target/`
+   dirs, `-T`) is still missing (PLAN M4 L304, L329; AC08).
 4. **Database migrations are mapped conservatively.** `.sql` now forces the
    full reactor with an explicit reason (user decision 2026-12-14; SPEC §8;
    MF-03 fixed). No precise migration-to-test mapping exists.
@@ -81,15 +76,18 @@ mapping in `TRACEABILITY.md` §5-§6, findings in `OPEN-FINDINGS.md`.
   into `test-affected.yml` behind `TEST_GRAPH_PLAN` with artifact uploads.
 - **M4 integration:** `WaveExecutor` has pool-dispatch overloads with
   independent UT/IT capacities, rejects an under-capacity wave up front,
-  optionally injects `ResourceLockManager`/`ResourceResolver`, aggregates
+  injects `ResourceLockManager`/`ResourceResolver`, aggregates
   Surefire/Failsafe reports with `ReportAggregator` over the shared
   `TestReportLocator`, and records the Maven-process duration. `ExecuteCommand`
-  uses the sequential dispatch (no pool config). The scheduler keeps its drain
-  lock deliberately (documented rationale).
+  exposes `--workers/--it-workers`: with workers it dispatches through the pool
+  with locks and the production resolver, without them it keeps the sequential
+  dispatch. The scheduler keeps its drain lock deliberately (documented
+  rationale) and the drain lock is now interruptible.
 - **M3 scheduling:** `PriorityCalculator` implements SPEC §5.3
   `Risk/max(duration,min)`; `RiskEnrichmentStage` ranks each wave (flaky last,
   never excluded); `RetentionPolicy` prunes history; `ExecuteCommand --history`
-  is the production caller (not yet passed by the workflow).
+  records each run's verdicts, and the workflow now persists that store across
+  runs (download, pass, upload).
 - **M5 shadow/replay:** `ReplayHarness` (corpus replay, rerun-based flaky
   classification, Clopper-Pearson bound, `boundMet` vs `publicationEligible`),
   `ShadowReportCommand`, `.github/workflows/shadow-validation.yml` (10% sample,
@@ -102,11 +100,14 @@ mapping in `TRACEABILITY.md` §5-§6, findings in `OPEN-FINDINGS.md`.
 
 | Command | Result |
 | --- | --- |
-| `mvn -f tools/test-graph/pom.xml test` | 525 tests, 0 failures, 0 errors, 0 skipped (39 test classes; run on the merged tree in this pass) |
+| `mvn -f tools/test-graph/pom.xml test` | 578 tests, 0 failures, 0 errors, 0 skipped (merged tree, 2026-12-14) |
 | `bash tools/test-graph/tests/run-index-checks.sh` | 167 passed, 0 failed (run inside the full harness below) |
 | `bash tools/test-graph/tests/run-spring-annotation-checks.sh` | 8 passed, 0 failed (run inside the full harness below) |
-| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED (207 PASS lines, 0 FAIL, exit 0; run on the merged tree in this pass) |
-| `bash tools/test-graph/tests/run-merge-patch-checks.sh` | merge-patch probe: all checks passed (exit 0) |
+| `bash tools/test-graph/tests/run-module-identity-checks.sh` | 41 passed, 0 failed (run inside the full harness below) |
+| `bash tools/test-graph/tests/run-plan-ci-checks.sh` | 51 passed, 0 failed (run inside the full harness below) |
+| `bash tools/test-graph/tests/run-shadow-workflow-checks.sh` | 57 passed, 0 failed (run inside the full harness below) |
+| `bash tools/test-graph/tests/run-local-checks.sh` | ALL LOCAL CHECKS PASSED (359 PASS lines, 0 FAIL, 0 SKIP, exit 0; merged tree, 2026-12-14) |
+| `bash tools/test-graph/tests/run-merge-patch-checks.sh` | merge-patch probe: all checks passed (exit 0, last run before this batch; `merge-patch.yml` unchanged) |
 
 A concurrent run of the harnesses produced one transient `R2 affected.sh run
 crashed` in an earlier pass; sequential runs pass (root cause not
@@ -199,39 +200,52 @@ end is the live validation of the rollout.
   0 unexplained; bound **not met** (0 counted failure events, corpus floor
   unmet) and publication correctly denied. The mechanism works; the 99%
   recall bound still needs the registered corpus.
-- **Known race:** shadow validation on `synchronize` starts before the
-  selective artifacts exist and measures nothing unless re-triggered (MF-20).
+- **Known race:** fixed on 2026-12-14 (MF-20): shadow validation now triggers on
+  Test Affected completion (`workflow_run`); the manual `shadow` label path is
+  kept for re-triggers.
+
+## Round 2026-12-14 (parallel TDD batch, six workstreams)
+
+Each workstream ran as implementer + independent reviewer in an isolated git
+worktree, then was merged into `task/test-class-graph-phase0`.
+
+| Workstream | Result | Key commits |
+| --- | --- | --- |
+| MF-20 shadow trigger | `workflow_run` on Test Affected completion, PR context from the payload/API, budget by published report, manual label path, probe `run-shadow-workflow-checks.sh` (57 assertions) | `eed5c210d4d`, `b5354569c90` |
+| MF-10 concurrency | Errors propagate in sequential and pool paths, interruptible drain lock, deterministic latch-based tests, re-entrant drain test | `6330f597ca5`, `fe94d4aec4c` |
+| M4 resources | production `DSpaceIntegrationResourceResolver`, `ExecuteCommand --workers/--it-workers` with locks, UT/IT target serialization, IT collision suite, parallel-vs-sequential reproducibility | `9aa3fe54f3c`, `cb332e79a87` |
+| M3/M6 CI hardening | history downloaded/passed/recorded/uploaded, step timeouts, per-PR concurrency, cancellation/retry test, probe `run-plan-ci-checks.sh` (51 assertions) | `fa16b01720a`, `6ac877d4f0b`, `be2589de943`, `16528c5e220`, `3393082229f` |
+| M1 L105 module identity | `test_modules` additive table at format 1, module-tagged output, `PlanCommand --selection-graph`, sidecar fallback, probe `run-module-identity-checks.sh` (41 assertions) | `60937aacb21`, `edcc20fcf51` |
+| M5 corpus | `corpus-manifest.json` (410 entries) + deterministic `derive-corpus.py` + loading test; protocol DEVIATION labelled (strict derivation 284 < 300 floor, 138/410 entries not ancestors of the branch HEAD) | `2e458102147`, `587bc53e871` |
 
 ## Next actions (top 5)
 
-1. Run the shadow corpus and publish the recall report: execute `ReplayHarness`
-   over `CorpusManifest` entries, then compare against the M0 baseline
-   (M5 L346/L349-L351; AC10; §13-QG4/5/7).
-2. Keep the live plan path audited and pass `--history` to the plan consumer
-   (M6 L408; M3 L252; MF-15/MF-19): the plan path, its metrics and the rollback
-   were live-validated on 2026-12-14 (PR #36).
-3. Close the M0 gate: record the remaining timings, the analysis-vs-bootstrap
-   measurement, the packaging decision record and the savings target; use the
-   replay baseline for recall (M0 L68-L72; MF-05).
-4. Identify shared IT resources, inject a production `ResourceResolver`/locks
-   and add an IT collision validation suite (M4 L298/L304/L329; AC08).
-5. Verify merge-patch and full-suite fallback pickup with a format-v1
-   baseline on a throwaway PR (MF-11).
+1. Decide the corpus deviation: ratify a versioned protocol amendment, accept a
+   strict 284-entry corpus below the floor, or re-register from current `main`
+   (the manifest is labelled DEVIATION until then).
+2. Run the shadow corpus replay and publish the recall report (M5 L346/L349-351;
+   AC10; §13-QG4/5/7).
+3. Close the M0 gate: packaging decision (Maven module vs single-file), savings
+   target and go/no-go; CI timings are now in BASELINE §7 (M0 L68-L72; MF-05).
+4. Wire the module-identity selection path into `test-affected.yml`
+   (`--with-module` + `PlanCommand --selection-graph`, then drop the `find`
+   grouping) and reconcile the AC02 probe; verify in a live plan run.
+5. Verify merge-patch and full-suite fallback pickup with a format-v1 baseline
+   on a throwaway PR (MF-11).
 
 ## Blockers and open risks
 
-- The M0 gate is open (MF-05): there is no baseline against which "no worse" can
-  be claimed, and the PLAN says M1 must not start.
-- Recall is unmeasured (M5): no corpus has run, so the 99% lower bound is
-  unknown; selective-only must not be enabled.
-- The plan consumer is in tree but default-off and never exercised on a real PR
-  (MF-15): its metrics/gate behavior is not live-verified.
-- Shared IT resources are not identified and no IT collision suite exists
-  (M4 DoD L329), so AC08 is unproven even though the lock primitives are
-  integrated in `WaveExecutor`.
+- The M0 gate is open (MF-05): no savings target/go-no-go and no packaging record.
+- Recall is unmeasured (M5): the corpus is registered with a protocol deviation
+  and no replay has run; the 99% lower bound is unknown, so selective-only must
+  not be enabled.
+- The plan consumer is default-off and its new history/resource paths are not
+  live-verified (MF-15); only one live plan run exists (PR #36).
+- Resource-aware execution is proven in-process only: no live parallel CI run
+  with isolated `target/` dirs (M4 L304/L329; AC08).
 - The PR gate diffs from the PR base (MF-16) and `gate-integrity` does not
   validate index provenance (MF-18): both affect how fresh and correct the
-  index used for selection is. The provenance fix is not in this tree.
+  index used for selection is.
 - `pull_request_target` startup resumed on 2026-12-13 after a user
   intervention, but the cause is unknown, so a recurrence cannot be excluded
   (MF-13, fixed externally with cause undetermined).

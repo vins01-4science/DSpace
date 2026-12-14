@@ -199,7 +199,16 @@ unverified), `UNVERIFIED`.
   acquisition, timeouts and inversion detection of its own and `WaveExecutor`
   now injects it optionally, but `SpeculativeScheduler` does not use it, so it
   does not change these residuals.
-- **Status:** OPEN.
+- **Resolution in tree (2026-12-14, branch `ws/mf10`, commits `6330f597ca5`,
+  `fe94d4aec4c`):** `WaveExecutor` and `SpeculativeScheduler` rethrow `Error`
+  instead of recording it as FAILED (sequential and pool paths, with the
+  `ExecutionException`/`CompletionException` chain unwrapped); `drainLock`
+  uses `lockInterruptibly()` and restores the interrupt flag; the 300 ms
+  timing test is replaced by a latch-based parked-state test; a re-entrant
+  drain test was added. Residual: an `Error` leaves the dispatched group
+  `RUNNING` (documented, unrecoverable by contract) and a pending interrupt
+  can be lost when an `Error` is rethrown (low severity).
+- **Status:** **FIXED-IN-TREE** (2026-12-14), reviewed APPROVE.
 
 ### MF-11 — P2: format-v1 baseline pickup is verified for the selective UT and IT paths
 
@@ -413,11 +422,14 @@ unverified), `UNVERIFIED`.
   - `RetentionPolicy` prunes the history store and `ExecuteCommand` applies it
     when `--history`/`--retention` are passed (`ExecuteCommand.java:250-275`);
     `RetentionPolicyTest` (7 tests).
-- **Residual:** `test-affected.yml` does not pass `--history`, so the CI path
-  runs without historical ranking; the service-criticality data source is
-  undecided; survival of history across the weekly index rebuild is not wired.
+- **Residual:** durations persisted in history are per Maven group (the report
+  parser exposes no per-testcase time); the service-criticality data source is
+  undecided. `test-affected.yml` now downloads, passes and re-uploads the
+  history artifact, and `ExecuteCommand` records this run's verdicts before
+  retention pruning, so the store learns across runs.
 - **Owner milestone:** M3.
-- **Status:** **FIXED-IN-TREE** (2026-12-14). Not enabled in CI.
+- **Status:** **FIXED-IN-TREE** (2026-12-14). Enabled in the plan path; the
+  plan path itself is still flag-gated and not live-verified.
 
 ### MF-20 — P2: Shadow Validation races the selective artifacts on `synchronize`
 
@@ -431,9 +443,18 @@ unverified), `UNVERIFIED`.
 - **Why it matters:** sampled runs triggered by pushes systematically measure
   nothing unless re-triggered, while still consuming the monthly budget count.
 - **Owner milestone:** M5.
-- **Status:** OPEN. Mitigation today: label re-trigger. Proper fix: trigger the
-  replay from Test Affected completion (`workflow_run`) or wait for the
-  artifact before deciding.
+- **Resolution in tree (2026-12-14, branch `ws/mf20`, commits `eed5c210d4d`,
+  `b5354569c90`):** the replay is triggered by `workflow_run` on Test Affected
+  completion; PR number, head SHA and run id come from the payload (fork PRs
+  resolved from the head SHA); the budget counts published shadow reports
+  instead of workflow starts; an unresolved PR is skipped instead of sampled
+  as PR 0; the manual `shadow` label path only reuses completed runs. Probe:
+  `tests/run-shadow-workflow-checks.sh` (57 assertions, red on the old
+  workflow). Residual: the budget undercounts when the repository retention
+  cap is below 90 days, and the report artifact is charged even when the
+  report step exits 1.
+- **Status:** **FIXED-IN-TREE** (2026-12-14), reviewed APPROVE. `workflow_run`
+  only activates from the default branch's workflow file.
 
 ---
 
