@@ -651,15 +651,16 @@ STUB
   done
 
   # 11) flag default and gating (also validates the workflow YAML parses).
-  # Exactly FOUR steps may reference the flag: the plan producer and its upload
-  # plus the plan executor and its upload. A legacy step gated on
-  # TEST_GRAPH_PLAN would change which tests run. The executor is the only
-  # flagged step that runs tests and the only one that is a real gate: its
-  # exact `if` is the plain flag guard (no success()/always()/failure()
-  # composition) and it has no continue-on-error, so a legacy failure skips it
-  # instead of being masked. continue-on-error is a whitelist: only the pure
-  # upload steps may carry it - the legacy test step and the plan producer
-  # (whose artifact the gated executor consumes) must never be shadow steps.
+  # Exactly SIX steps may reference the flag: the plan producer and its upload,
+  # the history download and upload, and the plan executor and its upload. A
+  # legacy step gated on TEST_GRAPH_PLAN would change which tests run. The
+  # executor is the only flagged step that runs tests and the only one that is
+  # a real gate: its exact `if` is the plain flag guard (no
+  # success()/always()/failure() composition) and it has no continue-on-error,
+  # so a legacy failure skips it instead of being masked. continue-on-error is
+  # a whitelist: only the pure artifact upload/download steps may carry it -
+  # the legacy test step and the plan producer (whose artifact the gated
+  # executor consumes) must never be shadow steps.
   if command -v python3 >/dev/null 2>&1; then
     python3 - "$AFFECTED_YML" <<'PY' || { echo "  AC01 flag gating wrong"; ok=0; }
 import sys, yaml
@@ -672,19 +673,22 @@ names = [s.get('name') for s in steps]
 def dump(step):
     return yaml.safe_dump(step, sort_keys=True)
 flagged = [s for s in steps if 'TEST_GRAPH_PLAN' in dump(s)]
-assert len(flagged) == 4, \
-    f'expected exactly 4 steps referencing TEST_GRAPH_PLAN, found {[s.get("name") for s in flagged]}'
+assert len(flagged) == 6, \
+    f'expected exactly 6 steps referencing TEST_GRAPH_PLAN, found {[s.get("name") for s in flagged]}'
 assert {s['name'] for s in flagged} == {
     'Generate execution plan', 'Upload execution plan',
-    'Execute execution plan', 'Upload execution results'}, \
+    'Download test history', 'Execute execution plan',
+    'Upload execution results', 'Upload test history'}, \
     [s['name'] for s in flagged]
 def step(name):
     return next(s for s in steps if s.get('name') == name)
 producer = step('Generate execution plan')
 upload_plan = step('Upload execution plan')
+download_history = step('Download test history')
 legacy = step('Run affected tests')
 executor = step('Execute execution plan')
 upload_results = step('Upload execution results')
+upload_history = step('Upload test history')
 # Every flagged step is opt-in: the flag must guard each one.
 for s in flagged:
     assert "env.TEST_GRAPH_PLAN == 'true'" in (s.get('if') or ''), \
@@ -696,8 +700,9 @@ for s in flagged:
 assert (executor.get('if') or '').strip() == "env.TEST_GRAPH_PLAN == 'true'", \
     f'executor must be exactly flag-gated: {executor.get("if")!r}'
 assert executor.get('continue-on-error') is None, 'executor must be able to fail the gate'
-# continue-on-error whitelist: only the pure upload steps may be shadow.
-shadow = {'Upload execution plan', 'Upload execution results'}
+# continue-on-error whitelist: only the pure artifact steps may be shadow.
+shadow = {'Upload execution plan', 'Upload execution results',
+          'Download test history', 'Upload test history'}
 for s in steps:
     if s.get('name') in shadow:
         assert s.get('continue-on-error') is True, \
@@ -719,24 +724,37 @@ assert '--plan' in run and 'execution-plan.json' in run, 'executor must consume 
 assert '--universe' in run, 'executor must pass the universe explicitly'
 for s in flagged:
     if 'always()' in (s.get('if') or ''):
-        assert s['name'] == 'Upload execution results', f'unexpected always(): {s["name"]}'
+        assert s['name'] in ('Upload execution results', 'Upload test history'), \
+            f'unexpected always(): {s["name"]}'
 # The producer writes the artifact the executor reads, and the results upload
 # publishes both outputs.
 assert 'execution-plan.json' in dump(producer)
 assert 'execution-plan.json' in str((upload_plan.get('with') or {}).get('path', ''))
 paths = str((upload_results.get('with') or {}).get('path', ''))
 assert 'execution-results.json' in paths and 'execution-metrics.json' in paths
+# History is an optimization: downloaded before the executor, uploaded after
+# it, passed as a file path with retention (never as the plan selection), and
+# the uploaded directory is the one the consumer writes.
+assert names.index('Download test history') < names.index('Execute execution plan')
+assert names.index('Execute execution plan') < names.index('Upload test history')
+assert '--history' in run and '--retention' in run, \
+    'executor must pass the history file and its retention'
+assert 'test-history.db' in run, 'executor must pass the persisted history file'
+assert str((upload_history.get('with') or {}).get('path', '')) == 'target/test-graph/history', \
+    'the uploaded history directory must be the one the consumer writes'
+assert str((download_history.get('with') or {}).get('name', '')) == '', \
+    'download test history must not declare an upload-style name'
 PY
   else
     echo "  AC01 YAML gating probe skipped (python3 absent)"
     grep -qE 'TEST_GRAPH_PLAN: .*vars\.TEST_GRAPH_PLAN.*false' "$AFFECTED_YML" \
       || { echo "  AC01 flag default missing"; ok=0; }
-    [ "$(grep -cF "if: env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML")" -eq 3 ] \
-      || { echo "  AC01 plan steps are not exactly the three plain flag-gated ones"; ok=0; }
-    grep -qF "if: always() && env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML" \
-      || { echo "  AC01 results upload is not always-uploaded when flagged"; ok=0; }
-    [ "$(grep -cF 'continue-on-error: true' "$AFFECTED_YML")" -eq 2 ] \
-      || { echo "  AC01 only the upload steps are continue-on-error"; ok=0; }
+    [ "$(grep -cF "if: env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML")" -eq 4 ] \
+      || { echo "  AC01 plan steps are not exactly the four plain flag-gated ones"; ok=0; }
+    [ "$(grep -cF "if: always() && env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML")" -eq 2 ] \
+      || { echo "  AC01 results/history uploads are not always-uploaded when flagged"; ok=0; }
+    [ "$(grep -cF 'continue-on-error: true' "$AFFECTED_YML")" -eq 4 ] \
+      || { echo "  AC01 only the artifact steps are continue-on-error"; ok=0; }
     grep -qF 'org.dspace.testgraph.scheduler.ExecuteCommand' "$AFFECTED_YML" \
       || { echo "  AC01 plan executor does not invoke ExecuteCommand"; ok=0; }
     grep -qF -- '--plan "$PLAN_DIR/execution-plan.json"' "$AFFECTED_YML" \
@@ -2428,6 +2446,41 @@ else
   else
     fail "spring annotation impact probes"
   fi
+fi
+
+# Module identity probes (SPEC §4.2-TM / M1 L105). Same runtime as the index
+# probes; exit 77 means a fixture was skipped, so it is reported as a skip and
+# never as a green PASS.
+if ! command -v sqlite3 >/dev/null 2>&1 || ! tg_runtime_ok; then
+  echo "SKIP: module identity probes (sqlite3 or test-graph runtime unavailable)"
+  SKIPPED=1
+else
+  bash "$TG/tests/run-module-identity-checks.sh"
+  mod_rc=$?
+  if [ "$mod_rc" -eq 0 ]; then
+    pass "module identity probes"
+  elif [ "$mod_rc" -eq 77 ]; then
+    echo "SKIP: module identity probes (a fixture tool is unavailable)"
+    SKIPPED=1
+  else
+    fail "module identity probes"
+  fi
+fi
+
+# Plan-path CI wiring (M6 L417/L418, MF-19 history persistence): static checks
+# over test-affected.yml.
+if bash "$TG/tests/run-plan-ci-checks.sh"; then
+  pass "plan path CI wiring"
+else
+  fail "plan path CI wiring"
+fi
+
+# Shadow validation workflow contract (MF-20): static checks over
+# shadow-validation.yml.
+if bash "$TG/tests/run-shadow-workflow-checks.sh"; then
+  pass "shadow validation workflow contract"
+else
+  fail "shadow validation workflow contract"
 fi
 
 if [ "$FAIL" -eq 0 ]; then
