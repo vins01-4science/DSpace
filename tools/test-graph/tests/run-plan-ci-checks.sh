@@ -71,11 +71,6 @@ step_body() { # $1=step name
   ' "$YML"
 }
 
-# step_line <name> <regex>: 1-based line of the first match inside the step.
-step_line() { # $1=step name, $2=regex
-  step_body "$1" | grep -nE "$2" | head -1 | cut -d: -f1
-}
-
 PLAN_GEN="$(step_body 'Generate execution plan')"
 PLAN_RUN="$(step_body 'Execute execution plan')"
 HIST_DL="$(step_body 'Download test history')"
@@ -93,39 +88,44 @@ expect_contains "history download fetches an artifact from an earlier run" \
   "gh run download" "$HIST_DL"
 expect_contains "history download targets the test-history artifact" \
   "-n test-history" "$HIST_DL"
-expect_contains "history download publishes the restored path" \
-  'echo "file=$HISTORY_FILE" >> "$GITHUB_OUTPUT"' "$HIST_DL"
+expect_contains "history download takes the head branch through env" \
+  'HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}' "$HIST_DL"
+expect_contains "history download uses the env branch, quoted" \
+  '--branch "$HEAD_BRANCH"' "$HIST_DL"
+expect_not_contains "history download never inlines an expression in shell" \
+  '--branch "${{' "$HIST_DL"
+expect_contains "history download warns on a gh run list failure" \
+  "gh run list failed" "$HIST_DL"
+expect_contains "history download warns on a gh run download failure" \
+  'test history download from run $RUN_ID failed' "$HIST_DL"
 expect_contains "history download is behind the plan flag" \
   "if: env.TEST_GRAPH_PLAN == 'true'" "$HIST_DL"
 
-expect_contains "plan consumer reads the history step output" \
-  'HISTORY_FILE: ${{ steps.history.outputs.file }}' "$PLAN_RUN"
-expect_contains "plan consumer guards the history flags on an existing file" \
-  'if [ -n "${HISTORY_FILE:-}" ] && [ -f "$HISTORY_FILE" ]' "$PLAN_RUN"
+expect_contains "plan consumer uses the known history path" \
+  'HISTORY_FILE="$HISTORY_DIR/test-history.db"' "$PLAN_RUN"
+expect_contains "plan consumer creates the history directory" \
+  'mkdir -p "$HISTORY_DIR"' "$PLAN_RUN"
 expect_contains "plan consumer passes --history" \
   'HISTORY_ARGS=(--history "$HISTORY_FILE"' "$PLAN_RUN"
 expect_contains "plan consumer passes --retention" \
   "--retention 20,30" "$PLAN_RUN"
-expect_contains "plan consumer expands the guarded history args" \
+expect_contains "plan consumer expands the history args" \
   '"${HISTORY_ARGS[@]}"' "$PLAN_RUN"
-
-GUARD_LINE="$(step_line 'Execute execution plan' 'if \[ -n "\$\{HISTORY_FILE:-\}" \]')"
-HISTORY_LINE="$(step_line 'Execute execution plan' '\-\-history')"
-if [ -n "$GUARD_LINE" ] && [ -n "$HISTORY_LINE" ] && [ "$GUARD_LINE" -lt "$HISTORY_LINE" ]; then
-  ok "history flags are conditional, not unconditional"
-else
-  no "history flags are conditional, not unconditional" \
-    "guard at line ${GUARD_LINE:-?}, --history at line ${HISTORY_LINE:-?}"
-fi
+expect_not_contains "plan consumer is not gated on a pre-existing file" \
+  '[ -f "$HISTORY_FILE" ]' "$PLAN_RUN"
 expect_not_contains "plan generation never receives history flags" \
   "--history" "$PLAN_GEN"
 
 expect_contains "history upload runs even after a failure" \
   "always()" "$HIST_UP"
-expect_contains "history upload is gated on a restored file" \
-  "steps.history.outputs.file != ''" "$HIST_UP"
+expect_contains "history upload is not gated on a downloaded file" \
+  "if: always() && env.TEST_GRAPH_PLAN == 'true'" "$HIST_UP"
+expect_not_contains "history upload has no step-output guard" \
+  "steps.history.outputs.file" "$HIST_UP"
 expect_contains "history upload republishes the test-history artifact" \
   "name: test-history" "$HIST_UP"
+expect_contains "history upload publishes the known directory" \
+  "path: target/test-graph/history" "$HIST_UP"
 expect_contains "history upload tolerates a missing file" \
   "if-no-files-found: ignore" "$HIST_UP"
 expect_contains "history upload never fails the job" \
@@ -135,7 +135,11 @@ expect_contains "history upload never fails the job" \
 for STEP in "Generate execution plan" "Execute execution plan" \
             "Download test history" "Upload test history"; do
   BODY="$(step_body "$STEP")"
-  if printf '%s\n' "$BODY" | grep -qE '^[[:space:]]+timeout-minutes: [0-9]+$'; then
+  # No `grep -q` in the pipeline: with pipefail the early exit can SIGPIPE the
+  # producer and turn a real match into a failure.
+  TIMEOUT_LINE="$(printf '%s\n' "$BODY" \
+    | grep -E '^[[:space:]]+timeout-minutes: [0-9]+$' | head -1 || true)"
+  if [ -n "$TIMEOUT_LINE" ]; then
     ok "step timeout present: $STEP"
   else
     no "step timeout present: $STEP" "no timeout-minutes"
@@ -144,17 +148,27 @@ done
 expect_contains "job timeout is still the overall bound" \
   "timeout-minutes: 360" "$YML_TEXT"
 JOB_TIMEOUT=360
+CAP_SUM=0
 for STEP in "Generate execution plan" "Execute execution plan" \
             "Download test history" "Upload test history"; do
-  STEP_TIMEOUT="$(step_body "$STEP" | grep -E '^[[:space:]]+timeout-minutes: [0-9]+$' \
-    | head -1 | awk '{print $2}')"
+  STEP_TIMEOUT="$(step_body "$STEP" \
+    | grep -E '^[[:space:]]+timeout-minutes: [0-9]+$' | head -1 | awk '{print $2}' || true)"
   if [ -n "$STEP_TIMEOUT" ] && [ "$STEP_TIMEOUT" -le "$JOB_TIMEOUT" ]; then
     ok "step timeout within the job timeout: $STEP ($STEP_TIMEOUT <= $JOB_TIMEOUT)"
   else
     no "step timeout within the job timeout: $STEP" \
       "got '${STEP_TIMEOUT:-none}', job timeout $JOB_TIMEOUT"
   fi
+  CAP_SUM=$((CAP_SUM + ${STEP_TIMEOUT:-0}))
 done
+# The plan-path caps must not consume the job budget the legacy run needs
+# before the always() uploads: keep at least half of the 360 minutes free.
+if [ "$CAP_SUM" -le 180 ]; then
+  ok "plan-path caps leave the legacy run half the job budget (sum $CAP_SUM <= 180)"
+else
+  no "plan-path caps leave the legacy run half the job budget" \
+    "the four caps sum to $CAP_SUM > 180 of $JOB_TIMEOUT minutes"
+fi
 
 # ---- (c) concurrency -------------------------------------------------------
 CONCURRENCY="$(awk '/^concurrency:/ { inside = 1 } inside && /^[a-zA-Z]/ && !/^concurrency:/ { exit } inside { print }' "$YML")"
@@ -164,8 +178,7 @@ expect_contains "concurrency group is keyed by the pull request number" \
   "pull_request.number" "$CONCURRENCY"
 expect_contains "concurrency policy is explicit" \
   "cancel-in-progress: false" "$CONCURRENCY"
-if awk '/^concurrency:/ { for (i = NR - 8; i < NR; i++) if (i > 0) print i }' "$YML" >/dev/null 2>&1 \
-   && grep -B8 '^concurrency:' "$YML" | grep -qE '^#.*(cancel|supersede)'; then
+if grep -B8 '^concurrency:' "$YML" | grep -E '^#.*(cancel|supersede)' >/dev/null; then
   ok "concurrency choice is justified by a comment"
 else
   no "concurrency choice is justified by a comment" "no comment above the block"
@@ -185,6 +198,16 @@ expect_contains "the test retries and expects a complete run" \
   "ExecuteCommand.EXIT_SUCCESS" "$TEST_BODY"
 expect_contains "the test asserts no FAILED row survives the retry" \
   "row.state() == ExecutionState.DONE" "$TEST_BODY"
+
+# ---- history learning (MF-19) ----------------------------------------------
+TEST_TEXT="$(cat "$TEST_JAVA")"
+expect_contains "a test proves the run is recorded and the next run ranks by it" \
+  "historyRecordsThisRunAndTheNextRunRanksByIt" "$TEST_TEXT"
+expect_contains "a test proves an unusable store degrades instead of gating" \
+  "unusableHistoryIsAWarningNotAGate" "$TEST_TEXT"
+EXECUTE_JAVA="$REPO/tools/test-graph/src/main/java/org/dspace/testgraph/scheduler/ExecuteCommand.java"
+expect_contains "ExecuteCommand records verdicts into the history store" \
+  "history.save(new TestExecution(" "$(cat "$EXECUTE_JAVA")"
 
 # ---- summary ---------------------------------------------------------------
 echo
