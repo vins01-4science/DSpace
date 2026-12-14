@@ -14,7 +14,14 @@
 # *ITCase -> IT), so the two pairs stay consistent.
 #
 # Usage:
-#   tools/test-graph/affected.sh --db <index.sqlite> --base <sha> [--head <sha>] [--out <dir>]
+#   tools/test-graph/affected.sh --db <index.sqlite> --base <sha> [--union-base <sha>]
+#                               [--head <sha>] [--out <dir>]
+#
+# --base is the range the selection starts from; --union-base adds a second
+# range and the two file lists (and patches fed to refine) are unioned. The PR
+# gate passes built-from and the PR base: a PR that reverts a commit landed
+# between them is only visible from the PR base, so neither range alone is a
+# superset.
 #
 # Non-Spring XML config changes are routed through `refine --configfile` for method-level
 # precision (refine reads the per-class line coverage straight from the index; when the index
@@ -27,6 +34,7 @@ cd "$REPO"
 
 DB=""
 BASE=""
+UNION_BASE=""
 HEAD="HEAD"
 OUT_DIR="$REPO/target/test-graph/affected"
 
@@ -34,6 +42,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --db)   DB="$2"; shift 2 ;;
     --base) BASE="$2"; shift 2 ;;
+    --union-base) UNION_BASE="$2"; shift 2 ;;
     --head) HEAD="$2"; shift 2 ;;
     --out)  OUT_DIR="$2"; shift 2 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -41,7 +50,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$DB" || -z "$BASE" ]]; then
-  echo "Usage: affected.sh --db <index> --base <sha> [--head <sha>] [--out <dir>]" >&2
+  echo "Usage: affected.sh --db <index> --base <sha> [--union-base <sha>] [--head <sha>] [--out <dir>]" >&2
   exit 2
 fi
 
@@ -63,8 +72,10 @@ rm -f "$OUT_DIR/force_full"
 # 40-hex and an ancestor of both HEAD and the PR base. Three-dot then
 # degenerates to built-from..HEAD (the merge-base IS built-from), the
 # "everything since the index was built" range the selection needs; the warning
-# above cannot fire for it. --no-renames/ADMRT semantics are identical for either
-# base.
+# above cannot fire for it. --union-base carries the PR base alongside it: the
+# two ranges are unioned (see below) because a PR that reverts a commit landed
+# between built-from and the base is visible only from the base.
+# --no-renames/ADMRT semantics are identical for either base.
 BASE_SHA="$(git rev-parse --verify --quiet "$BASE^{commit}")" || {
   echo "!! --base $BASE does not resolve to a commit" >&2
   exit 1
@@ -76,12 +87,33 @@ MB="$(git merge-base "$BASE_SHA" "$HEAD" 2>/dev/null)" || {
 if [ "$MB" != "$BASE_SHA" ]; then
   echo "!! note: --base $BASE is not an ancestor of --head $HEAD (baseline tip moved); diffing from merge-base $MB" >&2
 fi
+# Second range (the PR base, M6 provenance): resolved like --base, then the two
+# diffs are UNIONED. A PR reverting a commit that landed between built-from and
+# the PR base shows nothing in built-from...HEAD (both trees match) but does show
+# in base...HEAD, so neither range is a superset of the other. Identical bases
+# collapse to one range.
+UNION_BASE_SHA=""
+if [ -n "$UNION_BASE" ]; then
+  UNION_BASE_SHA="$(git rev-parse --verify --quiet "$UNION_BASE^{commit}")" || {
+    echo "!! --union-base $UNION_BASE does not resolve to a commit" >&2
+    exit 1
+  }
+  [ "$UNION_BASE_SHA" = "$BASE_SHA" ] && UNION_BASE_SHA=""
+fi
 # --no-renames: a rename emits BOTH the deleted old path and the added new path,
 # so a guarded file moved out of its prefix stays visible. T: a typechange
 # (regular file -> symlink) is a real content change and must be listed.
 if ! DIFF_LIST="$(git diff --no-renames --name-only --diff-filter=ADMRT "$BASE...$HEAD" 2>&1)"; then
   echo "!! git diff $BASE...$HEAD failed: $DIFF_LIST" >&2
   exit 1
+fi
+if [ -n "$UNION_BASE_SHA" ]; then
+  if ! UNION_LIST="$(git diff --no-renames --name-only --diff-filter=ADMRT "$UNION_BASE_SHA...$HEAD" 2>&1)"; then
+    echo "!! git diff $UNION_BASE_SHA...$HEAD failed: $UNION_LIST" >&2
+    exit 1
+  fi
+  # Deduplicated union: a path listed by either range is analyzed exactly once.
+  DIFF_LIST="$(printf '%s\n%s\n' "$DIFF_LIST" "$UNION_LIST" | sed '/^[[:space:]]*$/d' | sort -u)"
 fi
 mapfile -t FILES <<< "$DIFF_LIST"
 
@@ -194,6 +226,12 @@ done
 if [ "$HAVE_JAVA" -eq 1 ]; then
   DIFF_PATCH="$OUT_DIR/diff.patch"
   git diff --no-renames --diff-filter=ADMRT "$BASE...$HEAD" > "$DIFF_PATCH"
+  # Both ranges must reach refine: parseDiff accumulates hunks per path, so the
+  # concatenated patch is the union of the changed lines (a revert is only in
+  # the second one).
+  if [ -n "$UNION_BASE_SHA" ]; then
+    git diff --no-renames --diff-filter=ADMRT "$UNION_BASE_SHA...$HEAD" >> "$DIFF_PATCH"
+  fi
   while IFS= read -r t; do
     add_line "$t"
   done < <(impacted_for refine --csv --db "$DB" --diff "$DIFF_PATCH")

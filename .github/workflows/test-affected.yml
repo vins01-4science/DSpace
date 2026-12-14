@@ -146,21 +146,27 @@ jobs:
                 #
                 # Correctness guard: built-from must ALSO be an ancestor of the
                 # PR base. Then it is an ancestor of merge-base(base, head) and
-                # diff(built-from, head) is a superset of the legacy
-                # diff(merge-base, head) - no changed path can disappear. If it
-                # is not, the artifact's lineage diverged from the PR base
-                # (force-pushed base / artifact from another branch) and that
-                # superset guarantee is lost: diffing from built-from could
-                # under-select when a path was changed on both sides back to
-                # the same content. Record the divergence loudly and keep the
-                # PR base: the legacy diff is correct for this PR, and the
-                # unanalyzed interval between the two lineages is not
-                # attributable to it.
-                if git merge-base --is-ancestor "$BUILT_FROM" "$PR_BASE_SHA" 2>/dev/null; then
+                # diff(built-from, head) covers the legacy diff(merge-base, head)
+                # range. It does NOT replace the PR-base diff: a PR that reverts
+                # a commit landed between built-from and the base is invisible
+                # from built-from (the trees match again) but visible from the
+                # base, so the two diffs are UNIONED downstream - neither range
+                # alone is a superset. If built-from is not on the PR-base
+                # lineage (force-pushed base / artifact from another branch),
+                # diffing from it could add unrelated paths; record that loudly
+                # and keep the PR base only. Exit 1 means "not an ancestor";
+                # anything else (128: missing object, shallow fetch, bad
+                # revision) is "cannot verify" and must not be called a
+                # divergence.
+                PROV_RC=0
+                git merge-base --is-ancestor "$BUILT_FROM" "$PR_BASE_SHA" 2>/dev/null || PROV_RC=$?
+                if [ "$PROV_RC" -eq 0 ]; then
                   DIFF_BASE="$BUILT_FROM"
-                  echo "Diff base: index built-from $BUILT_FROM (PR base $PR_BASE_SHA)"
-                else
+                  echo "Diff base: index built-from $BUILT_FROM (PR base $PR_BASE_SHA; diffs are unioned)"
+                elif [ "$PROV_RC" -eq 1 ]; then
                   echo "!! built-from $BUILT_FROM is not an ancestor of the PR base $PR_BASE_SHA (diverged baseline lineage) -> diffing from the PR base instead; changes between the two lineages are NOT analyzed"
+                else
+                  echo "!! cannot verify the PR base $PR_BASE_SHA (git exit $PROV_RC: missing object, shallow fetch or bad revision) -> diffing from the PR base instead"
                 fi
               fi
               echo "db=$DB" >> "$GITHUB_OUTPUT"
@@ -229,16 +235,18 @@ jobs:
           HEAD_SHA="${{ github.event.pull_request.head.sha }}"
           # M6 provenance (MF-16): the baseline step sets diff_base to the
           # index's built-from commit when it is verifiable (40-hex, ancestor
-          # of both HEAD and the PR base). Diff from it so base..built-from
-          # changes are analyzed too; empty -> PR base (the fallback is logged
-          # there). Three-dot is kept for both bases: with built-from (an
-          # ancestor of HEAD) merge-base(built-from, HEAD) IS built-from, so it
-          # equals built-from..HEAD; with the PR base it keeps the legacy
-          # merge-base semantics for a stale PR.
+          # of both HEAD and the PR base). The selection UNIONS that range with
+          # the PR-base range: a PR reverting a commit landed between built-from
+          # and the base is invisible from built-from but visible from the base,
+          # so neither range alone is a superset. Empty -> PR base (the
+          # fallback is logged there). Three-dot is kept for both: with
+          # built-from (an ancestor of HEAD) merge-base(built-from, HEAD) IS
+          # built-from; with the PR base it keeps the legacy merge-base
+          # semantics for a stale PR.
           DIFF_BASE="${DIFF_BASE:-$BASE_SHA}"
           if [ -n "$DB" ]; then
-            bash tools/test-graph/affected.sh --db "$DB" --base "$DIFF_BASE" --head "$HEAD_SHA" \
-              --out target/test-graph/affected
+            bash tools/test-graph/affected.sh --db "$DB" --base "$DIFF_BASE" --union-base "$BASE_SHA" \
+              --head "$HEAD_SHA" --out target/test-graph/affected
             UT_CSV="$(cat target/test-graph/affected/ut.csv)"
             IT_CSV="$(cat target/test-graph/affected/it.csv)"
           else
@@ -329,7 +337,11 @@ jobs:
           # decides the run itself.
           . tools/test-graph/pipeline-lib.sh
           DIFF_FAILED=0
-          CHANGED="$(git diff --no-renames --name-only --diff-filter=ADMRT "$DIFF_BASE...$HEAD_SHA")" || DIFF_FAILED=1
+          # UNION of the index-provenance range and the PR-base range (M6,
+          # MF-16): a revert of a commit landed between built-from and the base
+          # is visible only from the base. Used for the blast fallback below;
+          # the plan itself stays an index view of this PR from its base.
+          CHANGED="$(diff_union_files "$HEAD_SHA" "$DIFF_BASE" "$BASE_SHA")" || DIFF_FAILED=1
           if [ "$BASELINE_FOUND" = "false" ] || [ "$DIFF_FAILED" -eq 1 ]; then
             FALLBACK=GRAPH_UNAVAILABLE
           elif printf '%s\n' "$CHANGED" | grep -qE "$BLAST_RE"; then
@@ -385,9 +397,12 @@ jobs:
             ROWS=$((ROWS + 1))
           done <<< "$MODULES"
 
+          # The plan's --base is the PR base on purpose: the plan is an index
+          # view of this PR, and the union above only widens the blast
+          # fallback. DIFF_BASE still feeds that union, never the plan identity.
           java -cp "tools/test-graph/target/classes:$(cat "$PLAN_DIR/classpath.txt")" \
             org.dspace.testgraph.scheduler.PlanCommand \
-            --commit "$HEAD_SHA" --base "$DIFF_BASE" --index-version "$INDEX_VERSION" \
+            --commit "$HEAD_SHA" --base "$BASE_SHA" --index-version "$INDEX_VERSION" \
             --fallback "$FALLBACK" "${ARGS[@]}" --out "$PLAN_DIR/execution-plan.json"
           echo "Execution plan written (module rows: $ROWS, fallback $FALLBACK, flag TEST_GRAPH_PLAN)"
           # <<< AC02: plan step body
@@ -412,7 +427,7 @@ jobs:
           FORCE_FULL="${{ steps.affected.outputs.force_full }}"
           BASE_SHA="${{ github.event.pull_request.base.sha }}"
           HEAD_SHA="${{ github.event.pull_request.head.sha }}"
-          # Same effective diff base as the selection step (M6 provenance,
+          # Same effective diff bases as the selection step (M6 provenance,
           # MF-16): the blast-radius/module fallbacks must see the same file
           # list as affected.sh, or the gate could narrow a run the selection
           # widened.
@@ -427,8 +442,13 @@ jobs:
           # --no-renames: a rename yields BOTH the deleted old path and the added
           # new path, so a guarded file moved out of its prefix stays visible.
           # T: a typechange (e.g. a file replaced by a symlink) is a real change.
-          CHANGED="$(git diff --no-renames --name-only --diff-filter=ADMRT "$DIFF_BASE...$HEAD_SHA")" || {
-            echo "!! git diff $DIFF_BASE...$HEAD_SHA failed" >&2; exit 1; }
+          # UNION of the index-provenance range and the PR-base range (M6,
+          # MF-16): a PR reverting a commit landed between built-from and the
+          # base is visible only from the base, so neither range alone may
+          # drive the arms.
+          . tools/test-graph/pipeline-lib.sh
+          CHANGED="$(diff_union_files "$HEAD_SHA" "$DIFF_BASE" "$BASE_SHA")" || {
+            echo "!! git diff failed for $DIFF_BASE or $BASE_SHA against $HEAD_SHA" >&2; exit 1; }
 
           # S3: never trust reports committed into the PR checkout. Remove any
           # TEST-*.xml already present so the backstop below counts only reports
@@ -438,8 +458,8 @@ jobs:
           # High-blast-radius: dependencies, shared config, AND the pipeline's
           # whole build/test surface (root assembly `src/`, the coverage listener,
           # Docker/checkstyle config, workflows, tools). Anything here invalidates
-          # the index's notion of impact. Definitions live in pipeline-lib.sh (G9).
-          . tools/test-graph/pipeline-lib.sh
+          # the index's notion of impact. Definitions live in pipeline-lib.sh (G9),
+          # sourced above.
           # >>> AC01: legacy decision body
           # AC01 compatibility contract: this chain alone decides which tests
           # run. It must never read the M6 plan flag or the plan artifact - the
