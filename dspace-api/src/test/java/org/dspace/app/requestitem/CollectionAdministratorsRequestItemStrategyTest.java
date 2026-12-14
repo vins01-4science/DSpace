@@ -24,6 +24,9 @@ import org.mockito.Mockito;
  * @author Mark H. Wood <mwood@iupui.edu>
  */
 public class CollectionAdministratorsRequestItemStrategyTest {
+    // Throwaway probe (2026-12-14): exercises the selective test pipeline
+    // end to end (plan generation, plan consumer, shadow validation).
+    // Do not merge.
     private static final String NAME = "John Q. Public";
     private static final String EMAIL = "jqpublic@example.com";
 
