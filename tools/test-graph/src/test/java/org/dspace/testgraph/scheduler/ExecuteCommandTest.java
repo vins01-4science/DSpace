@@ -15,6 +15,14 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
@@ -550,6 +558,170 @@ class ExecuteCommandTest {
         assertEquals(7L, report.firstFeedbackDuration(),
                 "first feedback is the first completed result, not the first plan row");
         assertEquals(107L, report.executionDuration());
+    }
+
+    /** One wave with two integration groups in different modules. */
+    private static final String TWO_IT_GROUPS_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.AIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    /** One wave with two unit groups in different modules. */
+    private static final String TWO_UNIT_GROUPS_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.ATest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BTest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    /**
+     * Runner that records per-group intervals and makes concurrently running
+     * groups meet at a barrier. A serialized run lets the barrier time out, so
+     * {@link #overlapped} stays false; a concurrent run trips it.
+     */
+    private static final class RecordingRunner implements TestRunner {
+
+        private final CyclicBarrier barrier;
+        private final AtomicInteger active = new AtomicInteger();
+        private final AtomicInteger maxActive = new AtomicInteger();
+        private final AtomicBoolean overlapped = new AtomicBoolean();
+        private final Map<String, long[]> intervals = new ConcurrentHashMap<>();
+
+        RecordingRunner(int parties) {
+            this.barrier = new CyclicBarrier(parties);
+        }
+
+        @Override
+        public List<TestExecutionResult> run(TestExecutionTask task) {
+            long start = System.nanoTime();
+            int now = active.incrementAndGet();
+            maxActive.accumulateAndGet(now, Math::max);
+            try {
+                barrier.await(2, TimeUnit.SECONDS);
+                overlapped.set(true);
+            } catch (TimeoutException | BrokenBarrierException ignored) {
+                // Serialized: the other group cannot reach the barrier.
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                active.decrementAndGet();
+                intervals.put(
+                        task.identity().module(),
+                        new long[] {start, System.nanoTime()});
+            }
+            return task.identities().stream()
+                    .map(identity -> TestExecutionResult.done(identity, 1L))
+                    .toList();
+        }
+    }
+
+    private static String[] withOptions(String[] base, String... options) {
+        String[] merged = new String[base.length + options.length];
+        System.arraycopy(options, 0, merged, 0, options.length);
+        System.arraycopy(base, 0, merged, options.length, base.length);
+        return merged;
+    }
+
+    private static void assertNoOverlap(Map<String, long[]> intervals, String first, String second) {
+        long[] left = intervals.get(first);
+        long[] right = intervals.get(second);
+        assertTrue(left != null && right != null, intervals.toString());
+        assertTrue(left[1] <= right[0] || right[1] <= left[0],
+                "execution intervals must not overlap: " + intervals);
+    }
+
+    @Test
+    void workersOptionSerializesIntegrationGroupsSharingADatabase() throws IOException {
+        Path plan = write("plan.json", TWO_IT_GROUPS_PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        // Integration capacity 2: only the resource locks can serialize the
+        // two IT groups (they share the production external services).
+        RecordingRunner runner = new RecordingRunner(2);
+
+        Cli cli = run(runner, withOptions(
+                args(plan, results, metrics), "--workers", "2", "--it-workers", "2"));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertFalse(runner.overlapped.get(), "two IT groups must never run at the same time");
+        assertEquals(1, runner.maxActive.get());
+        assertNoOverlap(runner.intervals, "dspace-api", "dspace-server-webapp");
+    }
+
+    @Test
+    void workersOptionRunsUnitGroupsInParallel() throws IOException {
+        Path plan = write("plan.json", TWO_UNIT_GROUPS_PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        // Three workers, one reserved for integration: two unit workers.
+        RecordingRunner runner = new RecordingRunner(2);
+
+        Cli cli = run(runner, withOptions(
+                args(plan, results, metrics), "--workers", "3", "--it-workers", "1"));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertTrue(runner.overlapped.get(), "two unit groups must run at the same time");
+        assertEquals(2, runner.maxActive.get());
+    }
+
+    @Test
+    void withoutWorkersOptionExecutionStaysSequential() throws IOException {
+        Path plan = write("plan.json", TWO_UNIT_GROUPS_PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        RecordingRunner runner = new RecordingRunner(1);
+
+        Cli cli = run(runner, args(plan, results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertEquals(1, runner.maxActive.get(), "the default path must stay sequential");
+        assertEquals(2, ExecuteCommand.parseResults(Files.readString(results)).size());
+    }
+
+    @Test
+    void theSamePlanUnderWorkersProducesIdenticalResultsAndMetrics() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path firstResults = tmp.resolve("first-results.json");
+        Path firstMetrics = tmp.resolve("first-metrics.json");
+        Path secondResults = tmp.resolve("second-results.json");
+        Path secondMetrics = tmp.resolve("second-metrics.json");
+        TestRunner runner = task -> task.identities().stream()
+                .map(identity -> TestExecutionResult.done(identity, 7L))
+                .toList();
+
+        assertEquals(0, run(runner, withOptions(
+                args(plan, firstResults, firstMetrics), "--workers", "2")).rc());
+        assertEquals(0, run(runner, withOptions(
+                args(plan, secondResults, secondMetrics), "--workers", "2")).rc());
+
+        assertEquals(Files.readString(firstResults), Files.readString(secondResults),
+                "parallel execution must reproduce the same result rows in the same order");
+        assertEquals(Files.readString(firstMetrics), Files.readString(secondMetrics),
+                "parallel execution must reproduce the same metrics aggregation");
+    }
+
+    @Test
+    void invalidWorkerOptionsReturnInvalidInput() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path out = tmp.resolve("o.json");
+        String[] valid = args(plan, out, out);
+
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT,
+                run(new FakeTestRunner(), withOptions(valid, "--workers", "0")).rc());
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT,
+                run(new FakeTestRunner(), withOptions(valid, "--workers", "-1")).rc());
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT,
+                run(new FakeTestRunner(), withOptions(valid, "--workers", "2", "--it-workers", "3")).rc());
     }
 
     /** One wave with two groups; history favours the identity that is second in plan order. */

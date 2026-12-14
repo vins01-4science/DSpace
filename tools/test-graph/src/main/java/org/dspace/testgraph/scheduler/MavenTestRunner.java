@@ -43,6 +43,15 @@ import java.util.stream.Stream;
  * <p>The process itself is injected through {@link ProcessRunner}, so tests
  * never start Maven and can write the reports a real Maven would produce.</p>
  *
+ * <p><strong>Reactor parallelism ({@code -T}):</strong> this runner executes one
+ * Maven invocation per module group and the command is built with
+ * {@code -pl <module>} ({@link MavenRunnerAdapter}), so {@code -T} has nothing
+ * to parallelize inside one command. Parallelism across groups belongs to
+ * {@link WorkerPool}, whose {@link ResourceLockManager} holds the database,
+ * target-directory and external-service locks around each Maven process;
+ * passing {@code -T} would hide work inside a Maven process the resource locks
+ * cannot see. It is therefore deliberately not used, not even behind a flag.</p>
+ *
  * @author Vincenzo Mecca (vins01-4science - vincenzo.mecca at 4science.com)
  */
 public final class MavenTestRunner implements TestRunner {
