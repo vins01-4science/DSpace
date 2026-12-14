@@ -48,8 +48,14 @@ class DSpaceIntegrationResourceResolverTest {
     }
 
     @Test
-    void unitGroupsNeedNoExclusiveResource() {
-        assertTrue(resolver().resolve(group(TestType.UNIT, "dspace-api")).isEmpty());
+    void unitGroupsStillOwnTheModuleTargetDirectory() {
+        // Surefire groups also write <module>/target and MavenTestRunner purges
+        // both report families at group start: a mixed UT+IT wave of the same
+        // module must serialize on this resource (see the isolation test).
+        assertEquals(
+                Set.of(ResourceDescriptor.filesystemPath(
+                        repositoryRoot.resolve("dspace-api").resolve("target"))),
+                resolver().resolve(group(TestType.UNIT, "dspace-api")));
     }
 
     @Test

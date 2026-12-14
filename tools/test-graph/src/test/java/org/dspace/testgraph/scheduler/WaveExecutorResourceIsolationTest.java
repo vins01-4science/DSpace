@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Deterministic resource-isolation tests for {@link WaveExecutor} with
@@ -33,6 +34,9 @@ import org.junit.jupiter.api.Timeout;
 class WaveExecutorResourceIsolationTest {
 
     private static final long TIMEOUT_SECONDS = 10;
+
+    @TempDir
+    Path repositoryRoot;
 
     private static ExecutionWave itWave(String... modules) {
         List<ExecutionCandidate> candidates = new ArrayList<>();
@@ -175,5 +179,75 @@ class WaveExecutorResourceIsolationTest {
 
         assertEquals(2, results.size());
         assertTrue(results.stream().allMatch(result -> result.state() == ExecutionState.DONE));
+    }
+
+    @RepeatedTest(5)
+    @Timeout(TIMEOUT_SECONDS + 5)
+    void unitAndIntegrationGroupsOfTheSameModuleNeverShareTheTarget() throws Exception {
+        // One UT and one IT group of the same module, on separate executors:
+        // both Maven processes write the same target/ and purge each other's
+        // reports, so the target directory must be exclusive across types.
+        WorkerPool.Config config = new WorkerPool.Config(2, 1, 1);
+        ResourceLockManager locks = new ResourceLockManager();
+        DSpaceIntegrationResourceResolver resolver =
+                DSpaceIntegrationResourceResolver.forRepositoryRoot(repositoryRoot);
+        ResourceDescriptor target =
+                ResourceDescriptor.filesystemPath(resolver.targetDirectory("m1"));
+
+        AtomicInteger active = new AtomicInteger();
+        AtomicInteger maxActive = new AtomicInteger();
+        AtomicInteger observedByHolder = new AtomicInteger(-1);
+        AtomicBoolean holderSeen = new AtomicBoolean();
+        CountDownLatch holderReady = new CountDownLatch(1);
+        CountDownLatch releaseHolder = new CountDownLatch(1);
+
+        TestRunner runner = task -> {
+            int now = active.incrementAndGet();
+            maxActive.accumulateAndGet(now, Math::max);
+            try {
+                if (holderSeen.compareAndSet(false, true)) {
+                    // Hold until the other test type is queued on the target:
+                    // without the shared resource both run at the same time.
+                    awaitQueued(locks, target);
+                    observedByHolder.set(maxActive.get());
+                    holderReady.countDown();
+                    await(releaseHolder);
+                }
+                return doneFor(task);
+            } finally {
+                active.decrementAndGet();
+            }
+        };
+
+        ExecutionWave mixed = new ExecutionWave(1, List.of(
+                new ExecutionCandidate(
+                        "m1", "org.dspace.a.ATest", TestType.UNIT,
+                        ImpactReason.DIRECT_CHANGE, 10L),
+                new ExecutionCandidate(
+                        "m1", "org.dspace.a.AIT", TestType.INTEGRATION,
+                        ImpactReason.DIRECT_CHANGE, 10L)));
+
+        ExecutorService dispatcher = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "mixed-wave-dispatcher");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            Future<List<TestExecutionResult>> outcome = dispatcher.submit(
+                    () -> new WaveExecutor(runner, config, locks, resolver).execute(mixed));
+
+            await(holderReady);
+            assertEquals(1, observedByHolder.get(),
+                    "unit and integration groups of one module must not share target/");
+            releaseHolder.countDown();
+
+            List<TestExecutionResult> results = outcome.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(2, results.size());
+            assertTrue(results.stream().allMatch(result -> result.state() == ExecutionState.DONE));
+            assertEquals(1, maxActive.get());
+        } finally {
+            releaseHolder.countDown();
+            dispatcher.shutdownNow();
+        }
     }
 }

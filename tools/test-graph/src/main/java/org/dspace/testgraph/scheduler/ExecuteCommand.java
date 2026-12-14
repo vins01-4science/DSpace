@@ -142,7 +142,9 @@ public final class ExecuteCommand {
             "  --workers <n>            parallel workers (default 1 = sequential);",
             "                           integration groups keep their resource locks",
             "  --it-workers <n>         integration capacity inside the pool (default 1;",
-            "                           DSpace ITs share the test database)",
+            "                           DSpace ITs share the test database); unit capacity",
+            "                           is --workers minus this and must be positive when",
+            "                           the plan has unit tests",
             "  -h, --help               print this help",
             "A repeated option keeps its last value.",
             "Exit codes: 0 every identity DONE (an empty plan exits 0),",
@@ -251,7 +253,7 @@ public final class ExecuteCommand {
                     case "--ground-truth" -> groundTruth = value(args, ++i, arg);
                     case "--history" -> historyFile = value(args, ++i, arg);
                     case "--retention" -> retention = value(args, ++i, arg);
-                    case "--workers" -> workers = nonNegativeInt(value(args, ++i, arg), arg);
+                    case "--workers" -> workers = positiveInt(value(args, ++i, arg), arg);
                     case "--it-workers" -> itWorkers = nonNegativeInt(value(args, ++i, arg), arg);
                     default -> throw new IllegalArgumentException(
                             arg.startsWith("--")
@@ -270,9 +272,6 @@ public final class ExecuteCommand {
             if (retention != null && historyFile == null) {
                 throw new IllegalArgumentException("--retention requires --history");
             }
-            if (workers < 1) {
-                throw new IllegalArgumentException("--workers must be >= 1: " + workers);
-            }
             if (itWorkers > workers) {
                 throw new IllegalArgumentException(
                         "--it-workers must not exceed --workers: "
@@ -284,6 +283,7 @@ public final class ExecuteCommand {
             ExecutionPlan plan = new PlanSerializer()
                     .deserialize(readPlan(Path.of(planFile)));
             new PlanValidator().validate(plan);
+            validateWorkerSplit(plan, workers, itWorkers);
 
             Path root = Path.of(repoRoot).toAbsolutePath().normalize();
             if (!Files.isDirectory(root)) {
@@ -407,6 +407,35 @@ public final class ExecuteCommand {
         }
         return new ExecutionOutcome(
                 List.copyOf(planOrder), List.copyOf(completion.values()));
+    }
+
+    /**
+     * Rejects a worker split that cannot serve the plan before anything runs.
+     * {@link WaveExecutor} validates capacities per wave, which is too late:
+     * an earlier wave would already have executed and its results would be
+     * discarded by the exit-2 path. The check is skipped for the sequential
+     * default, where no pool capacity exists.
+     */
+    private static void validateWorkerSplit(ExecutionPlan plan, int workers, int itWorkers) {
+        if (workers == 1) {
+            return;
+        }
+        if (workers - itWorkers == 0 && needsTestType(plan, TestType.UNIT)) {
+            throw new IllegalArgumentException(
+                    "--it-workers " + itWorkers
+                            + " leaves no unit capacity for a plan with unit tests");
+        }
+        if (itWorkers == 0 && needsTestType(plan, TestType.INTEGRATION)) {
+            throw new IllegalArgumentException(
+                    "--it-workers 0 leaves no integration capacity for a plan with "
+                            + "integration tests");
+        }
+    }
+
+    private static boolean needsTestType(ExecutionPlan plan, TestType testType) {
+        return plan.waves().stream()
+                .flatMap(wave -> wave.candidates().stream())
+                .anyMatch(candidate -> candidate.testType() == testType);
     }
 
     /**
@@ -622,6 +651,19 @@ public final class ExecuteCommand {
         }
         if (parsed < 0) {
             throw new IllegalArgumentException(option + " must be >= 0: " + value);
+        }
+        return parsed;
+    }
+
+    private static int positiveInt(String value, String option) {
+        final int parsed;
+        try {
+            parsed = Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(option + " must be an integer: " + value);
+        }
+        if (parsed < 1) {
+            throw new IllegalArgumentException(option + " must be >= 1: " + value);
         }
         return parsed;
     }

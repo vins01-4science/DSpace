@@ -9,13 +9,21 @@ import java.util.TreeSet;
 /**
  * Production {@link ResourceResolver} for DSpace test groups.
  *
- * <p>A unit-test group needs no exclusive resource beyond the module it runs
- * in: Surefire groups are already one per module and test type, so the pool
- * never runs two of them for the same module. An integration-test group is
- * different: a DSpace IT boots a whole test environment, so it exclusively
- * owns its module database, writes the module {@code target/} directory and
- * talks to the shared external services (Solr, the fixed HTTP port, brokers).
- * For every integration group the resolver therefore returns:</p>
+ * <p>A unit-test group needs the module {@code target/} directory: Surefire
+ * writes its reports and classes there, and a mixed wave runs unit and
+ * integration groups of the same module on separate executors. Since
+ * {@link MavenTestRunner} purges both report families when a group starts, a
+ * unit group could delete a running integration group's Failsafe reports (and
+ * the reverse) - and the two Maven processes would race on the rest of the
+ * build output too. The target directory is therefore exclusive for unit
+ * groups as well, which serializes the two test types of one module while
+ * leaving different modules independent.</p>
+ *
+ * <p>An integration-test group is heavier: a DSpace IT boots a whole test
+ * environment, so it exclusively owns its module database, writes the module
+ * {@code target/} directory and talks to the shared external services (Solr,
+ * the fixed HTTP port, brokers). For every integration group the resolver
+ * therefore returns:</p>
  *
  * <ul>
  *   <li>{@code database-schema:dspace-it-<module>} - one exclusive schema per
@@ -114,18 +122,21 @@ public final class DSpaceIntegrationResourceResolver implements ResourceResolver
     }
 
     /**
-     * Resources of one group: empty for unit tests, the module database, the
-     * module target directory and the shared services for integration tests.
+     * Resources of one group: the module target directory for unit tests; the
+     * module database, the target directory and the shared services for
+     * integration tests.
      */
     @Override
     public Set<ResourceDescriptor> resolve(ModuleExecutionGroup group) {
         Objects.requireNonNull(group, "group must not be null");
+        ResourceDescriptor target =
+                ResourceDescriptor.filesystemPath(targetDirectory(group.module()));
         if (group.testType() != TestType.INTEGRATION) {
-            return Set.of();
+            return Set.of(target);
         }
         Set<ResourceDescriptor> resources = new TreeSet<>(sharedServices);
         resources.add(ResourceDescriptor.databaseSchema(DATABASE_SCHEMA_PREFIX + group.module()));
-        resources.add(ResourceDescriptor.filesystemPath(targetDirectory(group.module())));
+        resources.add(target);
         return Collections.unmodifiableSet(resources);
     }
 }

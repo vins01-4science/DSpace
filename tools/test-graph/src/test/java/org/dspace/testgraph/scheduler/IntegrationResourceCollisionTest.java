@@ -68,6 +68,18 @@ class IntegrationResourceCollisionTest {
         return modules;
     }
 
+    private static ModuleExecutionGroup itGroup(String module) {
+        return new ModuleExecutionGroup(
+                module,
+                TestType.INTEGRATION,
+                List.of(new ExecutionCandidate(
+                        module,
+                        "org.dspace." + module.replace('-', '.') + ".SomeIT",
+                        TestType.INTEGRATION,
+                        ImpactReason.DIRECT_CHANGE,
+                        10L)));
+    }
+
     private static List<TestExecutionResult> doneFor(TestExecutionTask task) {
         return task.identities().stream()
                 .map(identity -> TestExecutionResult.done(identity, 1L))
@@ -114,6 +126,18 @@ class IntegrationResourceCollisionTest {
         Map<String, long[]> intervals = new ConcurrentHashMap<>();
         Map<String, Path> targets = new ConcurrentHashMap<>();
 
+        // First resource every integration group contends for, in acquisition
+        // order: computed from the resolver output, not from the Kind enum
+        // declaration order.
+        String[] moduleNames = modules();
+        Set<ResourceDescriptor> firstResources = resolver.resolve(itGroup(moduleNames[0]));
+        Set<ResourceDescriptor> secondResources = resolver.resolve(itGroup(moduleNames[1]));
+        ResourceDescriptor firstContended = firstResources.stream()
+                .filter(secondResources::contains)
+                .sorted()
+                .findFirst()
+                .orElseThrow();
+
         TestRunner runner = task -> {
             String module = task.identity().module();
             targets.put(module, resolver.targetDirectory(module));
@@ -123,9 +147,9 @@ class IntegrationResourceCollisionTest {
             try {
                 if (holderSeen.compareAndSet(false, true)) {
                     // Keep the holder alive until every other group is queued
-                    // on a shared resource: a missing lock would show up as
-                    // maxActive > 1 instead of a silently fast pass.
-                    awaitQueued(locks, DSpaceIntegrationResourceResolver.HTTP_PORT, GROUPS - 1);
+                    // on the first contended resource: a missing lock would
+                    // show up as maxActive > 1 instead of a fast pass.
+                    awaitQueued(locks, firstContended, GROUPS - 1);
                     observedByHolder.set(maxActive.get());
                     holderReady.countDown();
                     await(releaseHolder);
