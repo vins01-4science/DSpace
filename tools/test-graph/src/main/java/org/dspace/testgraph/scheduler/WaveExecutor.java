@@ -27,7 +27,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@link TestExecutionResult#NO_EXIT_CODE} instead of propagating and
  * discarding the other results. An {@link Error} (a VM error such as
  * {@link OutOfMemoryError} or {@link StackOverflowError}) is never masked as a
- * test failure: it is rethrown to the caller.</p>
+ * test failure: both dispatch paths rethrow it to the caller. The sequential
+ * path stops at the failing group; the pool path unwraps it from the group
+ * future, rethrows it and closes the pool with its bounded shutdown, so the
+ * results of the aborted wave are not returned.</p>
  *
  * <p>An {@link InterruptedException} restores the interrupt flag and stops the
  * remaining groups: they are left for a later dispatch instead of being run
@@ -236,6 +239,7 @@ public final class WaveExecutor implements WaveDispatcher {
                     interrupted = true;
                     results.addAll(await(current));
                 } catch (ExecutionException e) {
+                    WorkerPool.rethrowVmError(e);
                     results.addAll(failedGroup(
                             current.group().identities(), describe(e.getCause())));
                 } catch (CancellationException e) {
@@ -284,6 +288,7 @@ public final class WaveExecutor implements WaveDispatcher {
         try {
             return submitted.future().join();
         } catch (CompletionException e) {
+            WorkerPool.rethrowVmError(e);
             return failedGroup(
                     submitted.group().identities(), describe(e.getCause()));
         } catch (CancellationException e) {
@@ -310,7 +315,7 @@ public final class WaveExecutor implements WaveDispatcher {
             // flag: clearing it keeps the pooled thread usable for queued work.
             Thread.interrupted();
             return failedGroup(group.identities(), describe(e));
-        } catch (RuntimeException | Error e) {
+        } catch (RuntimeException e) {
             return failedGroup(group.identities(), describe(e));
         } finally {
             if (workerInterrupted.get()) {

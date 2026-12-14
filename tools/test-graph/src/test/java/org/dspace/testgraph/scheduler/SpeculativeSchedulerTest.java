@@ -320,7 +320,7 @@ class SpeculativeSchedulerTest {
             try {
                 if (testClass.equals("org.dspace.a.ATest")) {
                     firstStarted.countDown();
-                    releaseFirst.await();
+                    releaseFirst.await(10, TimeUnit.SECONDS);
                 }
             } finally {
                 active.decrementAndGet();
@@ -338,10 +338,13 @@ class SpeculativeSchedulerTest {
         Thread first = drainThread(scheduler, firstResults, unexpected, "drain-1");
         Thread second = drainThread(scheduler, secondResults, unexpected, "drain-2");
         first.start();
-        assertTrue(firstStarted.await(10, TimeUnit.SECONDS));
-        second.start();
-        awaitParkedOnDrain(second);
-        releaseFirst.countDown();
+        try {
+            assertTrue(firstStarted.await(10, TimeUnit.SECONDS));
+            second.start();
+            awaitParkedOnDrain(second);
+        } finally {
+            releaseFirst.countDown();
+        }
         first.join(10_000);
         second.join(10_000);
 

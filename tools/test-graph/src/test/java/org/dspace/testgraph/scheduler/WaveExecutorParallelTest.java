@@ -284,6 +284,36 @@ class WaveExecutorParallelTest {
     }
 
     @Test
+    void poolDispatchPropagatesVmErrorsInsteadOfConvertingThemToFailedResults() {
+        WorkerPool.Config config = new WorkerPool.Config(1, 1, 0);
+        TestRunner runner = task -> {
+            throw new AssertionError("worker exploded");
+        };
+
+        AssertionError thrown = assertThrows(
+                AssertionError.class,
+                () -> new WaveExecutor(runner, config).execute(
+                        wave(candidate("m1", "org.dspace.a.ATest", TestType.UNIT))));
+
+        assertEquals("worker exploded", thrown.getMessage());
+    }
+
+    @Test
+    void poolDispatchKeepsOrdinaryExceptionsAsFailedResults() {
+        WorkerPool.Config config = new WorkerPool.Config(1, 1, 0);
+        TestRunner runner = task -> {
+            throw new IllegalStateException("worker exception");
+        };
+
+        List<TestExecutionResult> results = new WaveExecutor(runner, config).execute(
+                wave(candidate("m1", "org.dspace.a.ATest", TestType.UNIT)));
+
+        assertEquals(1, results.size());
+        assertEquals(ExecutionState.FAILED, results.get(0).state());
+        assertTrue(results.get(0).failureMessage().contains("worker exception"));
+    }
+
+    @Test
     void poolDispatchInterruptStopsNewSubmissionsAndRestoresTheFlag() {
         WorkerPool.Config config = new WorkerPool.Config(1, 1, 0);
         CountDownLatch secondRan = new CountDownLatch(1);

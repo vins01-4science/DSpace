@@ -56,7 +56,9 @@ import java.util.concurrent.locks.ReentrantLock;
  * the end. An interrupt stops dispatching further groups (the current group is
  * recorded as FAILED and later groups stay PENDING for a later drain). A
  * dispatcher {@link Error} is never recorded as a test failure: it propagates
- * to the caller so a VM error is not masked as an ordinary red test.</p>
+ * to the caller so a VM error is not masked as an ordinary red test. The group
+ * being dispatched is left RUNNING, since a VM error is treated as
+ * unrecoverable and the scheduler is not expected to be resumed afterwards.</p>
  *
  * <p><strong>Historical ranking (M3).</strong> An optional
  * {@link RiskEnrichmentStage} enriches every submitted identity with its
