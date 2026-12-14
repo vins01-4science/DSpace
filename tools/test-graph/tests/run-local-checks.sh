@@ -30,6 +30,10 @@
 #       run TestGraph; run the merge-patch decision body; parse the workflow pins)
 #       instead of only grepping for wiring strings. Executable parts need javac and
 #       the local .m2 runtime jars, and are skipped on a bare CI runner.
+#   SQL a changed .sql file forces the full reactor: the real affected.sh (stub
+#       index tool) appends a force_full reason for a .sql-only AND a mixed
+#       .sql+java diff, leaves the marker absent without .sql, and the workflow's
+#       real force_full arm still turns that marker into the full-reactor run.
 #
 # Usage: tools/test-graph/tests/run-local-checks.sh
 set -uo pipefail
@@ -748,6 +752,129 @@ PY
 }
 
 # ---------------------------------------------------------------------------
+# SQL - a changed .sql file forces the full reactor
+# A migration in one module can break ITs of a module that never appears in the
+# diff, so .sql must never ride the touched-module arm. Runs the real
+# affected.sh with a stub index tool and pins, for a .sql-only and a mixed
+# .sql+java diff, that force_full carries the SQL reason; a java-only diff leaves
+# the marker absent. Then feeds the marker through the workflow's real
+# force_full arm. Other unclassified files keep their current fallback.
+# ---------------------------------------------------------------------------
+sqlforce() {
+  local af="$TG/affected.sh" d base head rc ok=1 body out
+  local sql_head java_head mixed_head
+  d="$(newtmp)"
+  mkdir -p "$d/tools/test-graph"
+  cp "$af" "$d/tools/test-graph/affected.sh"
+  cat > "$d/tools/test-graph/run.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${STUB_LOG:-/dev/null}"
+exit 0
+STUB
+  chmod +x "$d/tools/test-graph/run.sh"
+  : > "$d/db.sqlite"
+  (
+    cd "$d" || exit 1
+    git init -q .
+    git config user.email t@t.t; git config user.name t
+    mkdir -p dspace-api/src/main/java/org/dspace/impact \
+             dspace-api/src/main/resources/org/dspace/storage/rdbms/sql
+    printf 'base\n' > dspace-api/README
+    git add -A && git commit -qm base
+    printf 'ALTER TABLE x ADD y INT;\n' \
+      > dspace-api/src/main/resources/org/dspace/storage/rdbms/sql/migration.sql
+    git add -A && git commit -qm sql
+    printf 'package org.dspace.impact;\npublic class Changed {}\n' \
+      > dspace-api/src/main/java/org/dspace/impact/Changed.java
+    git add -A && git commit -qm java
+    printf 'ALTER TABLE x ADD z INT;\n' \
+      >> dspace-api/src/main/resources/org/dspace/storage/rdbms/sql/migration.sql
+    printf 'package org.dspace.impact;\npublic class Changed { int z; }\n' \
+      > dspace-api/src/main/java/org/dspace/impact/Changed.java
+    git add -A && git commit -qm mixed
+  ) || { fail "SQL force_full fixture repo init failed"; return; }
+
+  base="$(git -C "$d" rev-parse HEAD~3)"
+  sql_head="$(git -C "$d" rev-parse HEAD~2)"
+  java_head="$(git -C "$d" rev-parse HEAD~1)"
+  mixed_head="$(git -C "$d" rev-parse HEAD)"
+
+  run_affected() { # $1=label $2=base $3=head
+    ( cd "$d" && STUB_LOG="$d/stub-$1.log" bash tools/test-graph/affected.sh \
+        --db "$d/db.sqlite" --base "$2" --head "$3" --out "$d/out-$1" ) \
+      >"$d/$1.log" 2>&1
+  }
+
+  # (a) .sql-only diff: the marker must carry the reason, and .sql must not be
+  # routed into any lookup arm (there is nothing else in the diff).
+  run_affected sql-only "$base" "$sql_head"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "  SQL .sql-only affected.sh failed (rc=$rc):"; sed 's/^/    /' "$d/sql-only.log"; ok=0
+  else
+    if ! grep -q 'sql' "$d/out-sql-only/force_full" 2>/dev/null; then
+      echo "  SQL .sql-only did not append a force_full reason"; ok=0
+    elif ! grep -qF 'migration.sql' "$d/out-sql-only/force_full"; then
+      echo "  SQL .sql-only reason does not name the changed file"; ok=0
+    fi
+    if [ -s "$d/stub-sql-only.log" ]; then
+      echo "  SQL .sql-only was routed into a lookup arm: $(cat "$d/stub-sql-only.log")"; ok=0
+    fi
+  fi
+
+  # (b) mixed .sql + .java diff: the marker still carries the SQL reason, and the
+  # .sql path never reaches the index tool.
+  run_affected mixed "$java_head" "$mixed_head"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "  SQL mixed affected.sh failed (rc=$rc):"; sed 's/^/    /' "$d/mixed.log"; ok=0
+  else
+    if ! grep -q 'sql' "$d/out-mixed/force_full" 2>/dev/null \
+       || ! grep -qF 'migration.sql' "$d/out-mixed/force_full"; then
+      echo "  SQL mixed diff did not append the SQL force_full reason"; ok=0
+    fi
+    if grep -q 'migration.sql' "$d/stub-mixed.log" 2>/dev/null; then
+      echo "  SQL mixed diff routed the .sql file into a lookup arm"; ok=0
+    fi
+  fi
+
+  # (c) control: a .java-only diff leaves the marker absent.
+  run_affected java-only "$sql_head" "$java_head"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "  SQL java-only affected.sh failed (rc=$rc):"; sed 's/^/    /' "$d/java-only.log"; ok=0
+  elif [ -e "$d/out-java-only/force_full" ]; then
+    echo "  SQL java-only diff wrote force_full: $(cat "$d/out-java-only/force_full")"; ok=0
+  fi
+
+  # (d) the workflow's real force_full consumer still turns the SQL marker into
+  # the full-reactor arm (same extraction the AC01 probe uses).
+  body="$(extract_decision_body)"
+  if [ ! -s "$d/out-sql-only/force_full" ]; then
+    echo "  SQL consumer: no marker from the .sql-only run to feed the arm"; ok=0
+  elif [ -z "$body" ]; then
+    echo "  SQL consumer: could not extract the legacy decision body"; ok=0
+  else
+    mkdir -p "$d/consumer/target/test-graph/affected" "$d/consumer/dspace-api/target"
+    cp "$d/out-sql-only/force_full" "$d/consumer/target/test-graph/affected/force_full"
+    {
+      echo 'mvn() { printf "MVN %s\n" "$*"; }'
+      echo "BASELINE_FOUND=true FORCE_FULL=true UT_CSV='' IT_CSV=''"
+      echo "CHANGED='dspace-api/src/main/resources/org/dspace/storage/rdbms/sql/migration.sql'"
+      echo ". '$TG/pipeline-lib.sh'"
+      printf '%s\n' "$body"
+    } > "$d/consumer/arm.sh"
+    out="$( cd "$d/consumer" && bash arm.sh 2>&1 )"
+    printf '%s\n' "$out" | grep -qF 'FULL reactor suite' \
+      || { echo "  SQL consumer: force_full did not select the full-reactor arm"; ok=0; }
+    printf '%s\n' "$out" | grep -qF 'migration.sql' \
+      || { echo "  SQL consumer: the SQL marker reason was not printed"; ok=0; }
+    printf '%s\n' "$out" | grep -qxF 'MVN -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false' \
+      || { echo "  SQL consumer: full-reactor Maven line missing"; ok=0; }
+  fi
+
+  if [ "$ok" -eq 1 ]; then pass "SQL .sql forces the full reactor (marker + workflow arm)"
+  else fail "SQL .sql force_full"; fi
+}
+
+# ---------------------------------------------------------------------------
 # AC02 - plan step provenance, fallback mapping and module attribution
 # Extracts the "Generate execution plan" body from test-affected.yml and runs it
 # in a git fixture with stub mvn/java/sqlite3. Pins:
@@ -1138,6 +1265,7 @@ s4
 s10
 s9
 ac01
+sqlforce
 ac02
 m6prov
 r0( ) {

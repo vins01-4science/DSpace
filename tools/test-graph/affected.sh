@@ -212,6 +212,13 @@ for f in "${FILES[@]:-}"; do
       add_line "$t"
     done < <(impacted_for refine --csv --db "$DB" --configfile "$REPO/$f" \
                     --base "$BASE" --head "$HEAD")
+  elif [[ "$f" == *.sql ]]; then
+    # A SQL migration changes the persisted schema every integration test runs
+    # against. The touched-module fallback can under-select: a migration in
+    # dspace-api can break ITs in dspace-server-webapp, which never appears in
+    # the diff. Fail closed: append one reason per changed .sql file (the
+    # marker is append-only and consumed by test-affected.yml/merge-patch.yml).
+    echo "sql migration changed: $f -> forcing full reactor" >> "$OUT_DIR/force_full"
   fi
 done
 
