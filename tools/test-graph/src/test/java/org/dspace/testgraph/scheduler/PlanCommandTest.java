@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -267,6 +269,175 @@ class PlanCommandTest {
         assertEquals(2, cli.rc());
         assertTrue(cli.err().contains("indexVersion"), cli.err());
         assertEquals("", cli.out());
+    }
+
+    // ------------------------------------------------- module identity (4.2-TM)
+
+    private static List<TestIdentity> identities(ExecutionPlan plan) {
+        return plan.waves().get(0).candidates().stream()
+                .map(ExecutionCandidate::identity)
+                .toList();
+    }
+
+    @Test
+    void graphSelectionCarriesModuleWithoutSidecars() {
+        ExecutionPlan plan = PlanCommand.buildPlan(
+                List.of(),
+                List.of(new PlanCommand.GraphSelection("dspace-api", "org.dspace.core.ContextTest")),
+                "abc123",
+                null,
+                INDEX_VERSION,
+                FallbackReason.NONE);
+
+        assertEquals(
+                List.of(new TestIdentity("dspace-api", "org.dspace.core.ContextTest")),
+                identities(plan));
+        assertEquals(TestType.UNIT, plan.waves().get(0).candidates().get(0).testType());
+    }
+
+    @Test
+    void graphSelectionClassifiesIntegrationBySimpleName() {
+        ExecutionPlan plan = PlanCommand.buildPlan(
+                List.of(),
+                List.of(
+                        new PlanCommand.GraphSelection("dspace-api", "org.dspace.core.ContextIT"),
+                        new PlanCommand.GraphSelection("dspace-api", "org.dspace.core.FooITCase"),
+                        new PlanCommand.GraphSelection("dspace-api", "org.dspace.core.ITFoo"),
+                        new PlanCommand.GraphSelection("dspace-api", "org.dspace.core.PlainTest")),
+                "abc123",
+                null,
+                INDEX_VERSION,
+                FallbackReason.NONE);
+
+        assertEquals(
+                Map.of(
+                        "org.dspace.core.ContextIT", TestType.INTEGRATION,
+                        "org.dspace.core.FooITCase", TestType.INTEGRATION,
+                        "org.dspace.core.ITFoo", TestType.INTEGRATION,
+                        "org.dspace.core.PlainTest", TestType.UNIT),
+                plan.waves().get(0).candidates().stream()
+                        .collect(Collectors.toMap(
+                                ExecutionCandidate::testClass, ExecutionCandidate::testType)));
+    }
+
+    @Test
+    void graphSelectionStripsMethodSuffix() {
+        ExecutionPlan plan = PlanCommand.buildPlan(
+                List.of(),
+                List.of(new PlanCommand.GraphSelection(
+                        "dspace-api", "org.dspace.core.ContextTest.testOne")),
+                "abc123",
+                null,
+                INDEX_VERSION,
+                FallbackReason.NONE);
+
+        assertEquals(
+                List.of(new TestIdentity("dspace-api", "org.dspace.core.ContextTest")),
+                identities(plan));
+    }
+
+    @Test
+    void graphSelectionUnknownModuleFallsBackToSidecar() {
+        ExecutionPlan plan = PlanCommand.buildPlan(
+                List.of(new PlanCommand.Selection(
+                        "dspace-api", "org.dspace.core.ContextTest", "")),
+                List.of(new PlanCommand.GraphSelection("-", "org.dspace.core.ContextTest")),
+                "abc123",
+                null,
+                INDEX_VERSION,
+                FallbackReason.NONE);
+
+        assertEquals(
+                List.of(new TestIdentity("dspace-api", "org.dspace.core.ContextTest")),
+                identities(plan));
+    }
+
+    @Test
+    void graphSelectionUnknownModuleWithoutSidecarIsUnmapped() {
+        ExecutionPlan plan = PlanCommand.buildPlan(
+                List.of(),
+                List.of(new PlanCommand.GraphSelection("", "org.dspace.core.OrphanTest")),
+                "abc123",
+                null,
+                INDEX_VERSION,
+                FallbackReason.NONE);
+
+        assertEquals(
+                List.of(new TestIdentity(PlanCommand.UNMAPPED_MODULE, "org.dspace.core.OrphanTest")),
+                identities(plan));
+    }
+
+    @Test
+    void graphSelectionWithModuleDoesNotDuplicateIntoASidecarModule() {
+        ExecutionPlan plan = PlanCommand.buildPlan(
+                List.of(new PlanCommand.Selection(
+                        "dspace-other", "org.dspace.core.ContextTest", "")),
+                List.of(new PlanCommand.GraphSelection(
+                        "dspace-api", "org.dspace.core.ContextTest")),
+                "abc123",
+                null,
+                INDEX_VERSION,
+                FallbackReason.NONE);
+
+        assertEquals(
+                List.of(new TestIdentity("dspace-api", "org.dspace.core.ContextTest")),
+                identities(plan));
+    }
+
+    @Test
+    void cliReadsGraphSelectionFile() throws Exception {
+        Path graph = tmp.resolve("selection.tsv");
+        Files.writeString(graph, "# module-tagged TestGraph output\n"
+                + "dspace-api\torg.dspace.core.ContextTest.testOne\n"
+                + "dspace-server-webapp\torg.dspace.app.rest.ItemRestIT\n");
+
+        Cli cli = run(
+                "--commit", "abc123",
+                "--index-version", INDEX_VERSION,
+                "--selection-graph", graph.toString());
+
+        assertEquals(0, cli.rc(), cli.err());
+        ExecutionPlan plan = new PlanSerializer().deserialize(cli.out().trim());
+        assertEquals(
+                List.of(
+                        new TestIdentity("dspace-api", "org.dspace.core.ContextTest"),
+                        new TestIdentity("dspace-server-webapp", "org.dspace.app.rest.ItemRestIT")),
+                identities(plan));
+    }
+
+    @Test
+    void cliFallsBackToSidecarForModulelessGraphLines() throws Exception {
+        Path graph = tmp.resolve("plain.csv");
+        // `impacted --csv` output: plain Class.method tokens, no module.
+        Files.writeString(graph, "org.dspace.core.ContextTest.testOne\n");
+        Path ut = tmp.resolve("ut-fqcn.csv");
+        Files.writeString(ut, "org.dspace.core.ContextTest\n");
+
+        Cli cli = run(
+                "--commit", "abc123",
+                "--index-version", INDEX_VERSION,
+                "--selection-graph", graph.toString(),
+                "--selection", "dspace-api:@" + ut + ":-");
+
+        assertEquals(0, cli.rc(), cli.err());
+        ExecutionPlan plan = new PlanSerializer().deserialize(cli.out().trim());
+        assertEquals(
+                List.of(new TestIdentity("dspace-api", "org.dspace.core.ContextTest")),
+                identities(plan));
+    }
+
+    @Test
+    void cliRejectsInvalidClassInGraphFile() throws Exception {
+        Path graph = tmp.resolve("bad.tsv");
+        Files.writeString(graph, "dspace-api\tnot a class\n");
+
+        Cli cli = run(
+                "--commit", "abc123",
+                "--index-version", INDEX_VERSION,
+                "--selection-graph", graph.toString());
+
+        assertEquals(2, cli.rc());
+        assertTrue(cli.err().contains("not a class"), cli.err());
     }
 
     @Test
