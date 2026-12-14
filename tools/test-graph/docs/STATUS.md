@@ -112,14 +112,17 @@ A concurrent run of the harnesses produced one transient `R2 affected.sh run
 crashed` in an earlier pass; sequential runs pass (root cause not
 investigated, so run them sequentially).
 
-## GitHub validation (2026-12-13 snapshot, unchanged on 2026-12-14)
+## GitHub validation
+
+The 2026-12-13 entries are the historical snapshot; the 2026-12-14 block at the
+end is the live validation of the rollout.
 
 - **Actions:** had been disabled on the fork; re-enabled around 13:10 UTC on
   2026-12-13. Push and `pull_request` workflows run afterwards.
 - **Push:** feature commits to `vins-fork/task/test-class-graph-phase0`,
-  local tip `1a790baa8c6` at that time (current code tip `a25a9415455`). The
-  remote also carried two throwaway probe commits (`5a98b153c6f`,
-  `dcb5cb773fe`), dropped locally and pending a force push.
+  local tip `1a790baa8c6` at that time. The remote also carried two throwaway
+  probe commits (`5a98b153c6f`, `dcb5cb773fe`), dropped locally and later
+  force-pushed away (remote tip `b8e956af529`, 2026-12-13).
 - **Impact Index (baseline), run `49113938816`:** SUCCESS in ~16 min. New
   `root-index.sqlite`: 51,650,560 bytes, built-from `9d7ce0099f3`,
   `meta.format_version=1`, `meta.source_commit=9d7ce0099f3`,
@@ -166,19 +169,47 @@ investigated, so run them sequentially).
   `gate-integrity` and `affected-tests`, plus a `pull_request` rule: 1 approval,
   code-owner review, stale review dismissal on push, thread resolution. Bypass:
   repository admin role, `bypass_mode: always` (MF-14 fixed externally).
-- **Cleanup:** all throwaway PRs (#24, #25, #26, #29, #33, #34, #35) were
+- **Cleanup:** all throwaway PRs (#24, #25, #26, #29, #33, #34, #35, #36) were
   closed unmerged and their branches deleted; base ref `throwaway/base-3faa5f1`
-  deleted. The two probe commits `5a98b153c6f`, `dcb5cb773fe` were dropped
-  locally and remain on the remote until a force push.
+  deleted. The two probe commits `5a98b153c6f`, `dcb5cb773fe` were dropped and
+  force-pushed away.
+
+### Live validation (2026-12-14, PR #36, throwaway)
+
+- **Trigger root cause:** the earlier `startup_failure`s came from the
+  repository Actions policy `allowed_actions: local_only`; it is now
+  `selected` with GitHub-owned actions plus the `docker/*` and third-party
+  patterns the workflows use. Push and `pull_request` runs are created again.
+- **Baseline rebuild:** the newest baseline was built from the dropped probe
+  commit, so the provenance guard failed closed to the full suite (correct).
+  `Impact Index (baseline)` run `49236255196` rebuilt the index from the
+  current tip.
+- **Plan generation (round 3, run `49238557339`):** 1 candidate
+  (`dspace-api` / `CollectionAdministratorsRequestItemStrategyTest`, UNIT),
+  `fallbackReason=NONE`, `indexVersion` = index content hash.
+- **Plan consumer (round 3):** `ExecuteCommand` ran the candidate (DONE,
+  exit 0, 5835 ms) and published `execution-results` + `execution-metrics`
+  (totalTests 5267, selected 1, selectionPercentage 0.019%,
+  mappingCoverage 1.9e-4 - the real index universe, not the selection).
+- **Rollback (round 4, run `49239443796`):** with `TEST_GRAPH_PLAN=false` the
+  plan steps are skipped, the legacy path is green and only `affected-tests`
+  is published.
+- **Shadow replay (run `49239263881`):** report artifact published; 1 replay
+  entry; 2 full-suite failures classified flaky on rerun and excluded;
+  0 unexplained; bound **not met** (0 counted failure events, corpus floor
+  unmet) and publication correctly denied. The mechanism works; the 99%
+  recall bound still needs the registered corpus.
+- **Known race:** shadow validation on `synchronize` starts before the
+  selective artifacts exist and measures nothing unless re-triggered (MF-20).
 
 ## Next actions (top 5)
 
 1. Run the shadow corpus and publish the recall report: execute `ReplayHarness`
    over `CorpusManifest` entries, then compare against the M0 baseline
    (M5 L346/L349-L351; AC10; §13-QG4/5/7).
-2. Enable `TEST_GRAPH_PLAN=true` on a throwaway PR and audit the
-   `execution-plan`/`execution-results` artifacts; then pass `--history` to the
-   plan consumer (M6 L408; M3 L252; MF-15/MF-19).
+2. Keep the live plan path audited and pass `--history` to the plan consumer
+   (M6 L408; M3 L252; MF-15/MF-19): the plan path, its metrics and the rollback
+   were live-validated on 2026-12-14 (PR #36).
 3. Close the M0 gate: record the remaining timings, the analysis-vs-bootstrap
    measurement, the packaging decision record and the savings target; use the
    replay baseline for recall (M0 L68-L72; MF-05).
