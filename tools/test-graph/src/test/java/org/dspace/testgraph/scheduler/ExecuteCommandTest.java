@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.sql.DriverManager;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -732,7 +733,8 @@ class ExecuteCommandTest {
         Path plan = write("plan.json", PLAN_JSON);
         Path results = tmp.resolve("results.json");
         Path metrics = tmp.resolve("metrics.json");
-        Path historyFile = tmp.resolve("history.db");
+        Path historyDir = Files.createDirectories(tmp.resolve("history"));
+        Path historyFile = historyDir.resolve("test-history.db");
         Files.writeString(historyFile, "this is not a sqlite database");
 
         Cli cli = run(new FakeTestRunner(),
@@ -745,12 +747,51 @@ class ExecuteCommandTest {
         assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(),
                 "history is an optimization: an unusable store must not fail the gate");
         assertTrue(cli.err().contains("ignoring unusable test history"), cli.err());
-        assertTrue(Files.exists(tmp.resolve("history.db.unusable")),
-                "the unusable store must be kept as a backup");
+        assertTrue(Files.exists(tmp.resolve("history-unusable/test-history.db.unusable")),
+                "the unusable store must be kept as a backup outside the uploaded directory");
         try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
             assertEquals(1, history.executions("dspace-api", "org.dspace.a.ATest").size(),
                     "a fresh store bootstraps and records this run");
         }
+        // The uploaded directory is `history/`: it must contain the store only,
+        // never the backup (or every run would re-download and re-upload it).
+        try (var files = Files.list(historyDir)) {
+            assertEquals(
+                    List.of("test-history.db"),
+                    files.map(file -> file.getFileName().toString()).sorted().toList(),
+                    "the uploaded history directory must stay clean");
+        }
+    }
+
+    @Test
+    void historyWriteFailureIsAWarningNotAGate() throws Exception {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        Path historyFile = tmp.resolve("history.db");
+        try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
+            // schema only: the store opens and reads fine
+        }
+        // Poison writes at save() time: a valid store whose next INSERT fails.
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + historyFile);
+                var statement = connection.createStatement()) {
+            statement.execute("CREATE TRIGGER fail_history_save BEFORE INSERT ON test_execution "
+                    + "BEGIN SELECT RAISE(ABORT, 'injected write failure'); END");
+        }
+
+        Cli cli = run(new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "4",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(),
+                "a history write failure must not fail the gate: " + cli.err());
+        assertTrue(cli.err().contains("test history not updated"), cli.err());
+        assertEquals(2, ExecuteCommand.parseResults(Files.readString(results)).size(),
+                "the run verdicts are still published");
+        assertTrue(Files.exists(tmp.resolve("metrics.json")), "metrics are still published");
     }
 
     @Test

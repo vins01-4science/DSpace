@@ -53,9 +53,14 @@ import java.util.function.Function;
  * efficiency metric vacuously 100%; it must be at least the number of selected
  * tests. {@code firstFeedbackDuration} follows the order results actually came
  * back in (wave order, then the executor's deterministic order within a wave),
- * not plan order. The current {@link MavenTestRunner} does not measure
- * durations, so a real Maven run reports zero durations until the runner
- * records timing. Both output files are written through temporary siblings and
+ * not plan order. Durations are the measured wall time of the Maven process,
+ * shared by every identity of the group it ran ({@link MavenTestRunner} through
+ * {@link ReportAggregator}): real but coarse. Per-test durations are a
+ * documented residual - {@link TestReportParser} reads only the verdict from
+ * the Surefire/Failsafe XML, not the per-testcase {@code time} attributes, so
+ * persisted history cannot yet distinguish tests inside one group (the
+ * ranking's 1000 ms duration floor bounds the resulting noise). Both output
+ * files are written through temporary siblings and
  * renamed into place: a failed write leaves no partial output behind.</p>
  *
  * <p><strong>Exit codes.</strong></p>
@@ -267,18 +272,8 @@ public final class ExecuteCommand {
             if (historyFile == null) {
                 outcome = execute(plan, root);
             } else {
-                TestHistoryRepository history = openHistoryOrNull(Path.of(historyFile), err);
-                if (history == null) {
-                    outcome = execute(plan, root);
-                } else {
-                    try (history) {
-                        outcome = execute(plan, root, history);
-                        recordHistory(history, plan, outcome.completionOrder());
-                        if (retentionPolicy != null) {
-                            retentionPolicy.applyTo(history, Instant.now());
-                        }
-                    }
-                }
+                outcome = executeWithHistory(
+                        plan, root, Path.of(historyFile), retentionPolicy, err);
             }
             MetricsReport metrics = new MetricsCollector().collect(
                     plan,
@@ -386,6 +381,43 @@ public final class ExecuteCommand {
     private record ExecutionOutcome(
             List<TestExecutionResult> planOrder,
             List<TestExecutionResult> completionOrder) {
+    }
+
+    /**
+     * Runs the plan against the history store. History is an optimization:
+     * an unusable store, a failed save or a failed close is reported as a
+     * warning and never changes the run's verdicts or exit code.
+     */
+    private ExecutionOutcome executeWithHistory(
+            ExecutionPlan plan,
+            Path repoRoot,
+            Path historyFile,
+            RetentionPolicy retentionPolicy,
+            PrintStream err) {
+        TestHistoryRepository history = openHistoryOrNull(historyFile, err);
+        if (history == null) {
+            return execute(plan, repoRoot);
+        }
+        try {
+            ExecutionOutcome outcome = execute(plan, repoRoot, history);
+            try {
+                recordHistory(history, plan, outcome.completionOrder());
+                if (retentionPolicy != null) {
+                    retentionPolicy.applyTo(history, Instant.now());
+                }
+            } catch (IllegalStateException e) {
+                err.println("ExecuteCommand: !! test history not updated: " + e.getMessage()
+                        + " (the run verdicts are unaffected)");
+            }
+            return outcome;
+        } finally {
+            try {
+                history.close();
+            } catch (IllegalStateException e) {
+                err.println("ExecuteCommand: !! test history not closed cleanly: "
+                        + e.getMessage() + " (the run verdicts are unaffected)");
+            }
+        }
     }
 
     /**
@@ -595,14 +627,30 @@ public final class ExecuteCommand {
         }
     }
 
-    /** Keeps one backup of an unusable store so a human can still inspect it. */
+    /**
+     * Keeps one backup of an unusable store so a human can still inspect it.
+     * The backup is written NEXT TO the history directory, never inside it:
+     * the CI uploads that directory as the test-history artifact, so a backup
+     * inside would be re-downloaded and re-uploaded on every run.
+     */
     private static void backupUnusableHistory(Path file, PrintStream err) {
         if (!Files.exists(file)) {
             return;
         }
-        Path backup = file.resolveSibling(file.getFileName() + ".unusable");
+        Path absolute = file.toAbsolutePath();
+        Path parent = absolute.getParent();
+        Path backup;
+        if (parent == null) {
+            backup = absolute.resolveSibling(absolute.getFileName() + ".unusable");
+        } else {
+            String label = parent.getFileName() == null
+                    ? "history" : parent.getFileName().toString();
+            backup = parent.resolveSibling(label + "-unusable")
+                    .resolve(absolute.getFileName() + ".unusable");
+        }
         try {
-            Files.move(file, backup, StandardCopyOption.REPLACE_EXISTING);
+            Files.createDirectories(backup.getParent());
+            Files.move(absolute, backup, StandardCopyOption.REPLACE_EXISTING);
             err.println("ExecuteCommand: unusable test history kept at " + backup);
         } catch (IOException e) {
             err.println("ExecuteCommand: could not keep a backup of " + file

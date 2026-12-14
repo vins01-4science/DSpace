@@ -205,6 +205,12 @@ expect_contains "a test proves the run is recorded and the next run ranks by it"
   "historyRecordsThisRunAndTheNextRunRanksByIt" "$TEST_TEXT"
 expect_contains "a test proves an unusable store degrades instead of gating" \
   "unusableHistoryIsAWarningNotAGate" "$TEST_TEXT"
+expect_contains "a test proves a history write failure is not a gate" \
+  "historyWriteFailureIsAWarningNotAGate" "$TEST_TEXT"
+expect_contains "a test keeps the backup outside the uploaded directory" \
+  "history-unusable/test-history.db.unusable" "$TEST_TEXT"
+expect_contains "a test asserts the uploaded history directory stays clean" \
+  "the uploaded history directory must stay clean" "$TEST_TEXT"
 EXECUTE_JAVA="$REPO/tools/test-graph/src/main/java/org/dspace/testgraph/scheduler/ExecuteCommand.java"
 expect_contains "ExecuteCommand records verdicts into the history store" \
   "history.save(new TestExecution(" "$(cat "$EXECUTE_JAVA")"
