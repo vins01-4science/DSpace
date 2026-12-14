@@ -678,6 +678,82 @@ class ExecuteCommandTest {
     }
 
     @Test
+    void historyRecordsThisRunAndTheNextRunRanksByIt() throws Exception {
+        Path plan = write("priority-plan.json", PRIORITY_PLAN_JSON);
+        Path historyFile = tmp.resolve("history.db");
+
+        // First run: no history yet, so plan order. The slow clean test passes,
+        // the fast one fails - exactly the signal the ranking should learn.
+        FakeTestRunner first = new FakeTestRunner();
+        first.behavior = task -> task.identities().stream()
+                .map(identity -> identity.testClass().contains("SlowCleanTest")
+                        ? TestExecutionResult.done(identity, 5000L)
+                        : TestExecutionResult.failed(identity, 7, 1000L, "boom"))
+                .toList();
+        Cli firstCli = run(first,
+                "--plan", plan.toString(),
+                "--results", tmp.resolve("results.json").toString(),
+                "--metrics", tmp.resolve("metrics.json").toString(),
+                "--universe", "2",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_EXECUTION_FAILED, firstCli.rc(), firstCli.err());
+        try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
+            List<TestExecution> slow =
+                    history.executions("dspace-api", "org.dspace.a.SlowCleanTest");
+            assertEquals(1, slow.size(), "the executed identity must be recorded");
+            assertEquals(ExecutionState.DONE, slow.get(0).status());
+            assertEquals(5000L, slow.get(0).durationMs());
+            List<TestExecution> fast =
+                    history.executions("dspace-server-webapp", "org.dspace.b.FastFailingTest");
+            assertEquals(1, fast.size(), "the failed identity must be recorded too");
+            assertEquals(ExecutionState.FAILED, fast.get(0).status());
+        }
+
+        // Second run on the same store: the recorded failure/duration flips the
+        // dispatch order even though the plan is unchanged.
+        FakeTestRunner second = new FakeTestRunner();
+        Cli secondCli = run(second,
+                "--plan", plan.toString(),
+                "--results", tmp.resolve("results.json").toString(),
+                "--metrics", tmp.resolve("metrics.json").toString(),
+                "--universe", "2",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, secondCli.rc(), secondCli.err());
+        assertEquals(
+                List.of("dspace-server-webapp", "dspace-api"),
+                second.tasks.stream().map(task -> task.command().get(3)).toList(),
+                "the next run must rank by the history the previous one recorded");
+    }
+
+    @Test
+    void unusableHistoryIsAWarningNotAGate() throws Exception {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        Path historyFile = tmp.resolve("history.db");
+        Files.writeString(historyFile, "this is not a sqlite database");
+
+        Cli cli = run(new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "4",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(),
+                "history is an optimization: an unusable store must not fail the gate");
+        assertTrue(cli.err().contains("ignoring unusable test history"), cli.err());
+        assertTrue(Files.exists(tmp.resolve("history.db.unusable")),
+                "the unusable store must be kept as a backup");
+        try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
+            assertEquals(1, history.executions("dspace-api", "org.dspace.a.ATest").size(),
+                    "a fresh store bootstraps and records this run");
+        }
+    }
+
+    @Test
     void retentionOptionPrunesTheHistoryStoreAfterTheRun() throws Exception {
         Path plan = write("plan.json", PLAN_JSON);
         Path results = tmp.resolve("results.json");
