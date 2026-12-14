@@ -522,6 +522,74 @@ class ExecuteCommandTest {
     }
 
     @Test
+    void interruptedRunPublishesNoPartialJsonAndTheRetryCompletes() throws Exception {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        Path historyFile = tmp.resolve("history.db");
+        seedHistory(historyFile, "dspace-api", "org.dspace.a.ATest", ExecutionState.DONE, 100L);
+        seedHistory(historyFile, "dspace-server-webapp",
+                "org.dspace.app.rest.ItemRestIT", ExecutionState.DONE, 100L);
+
+        // First attempt: the runner interrupts the thread after the first group,
+        // as a cancelled CI run would.
+        FakeTestRunner interrupted = new FakeTestRunner();
+        interrupted.onRun = task -> {
+            if (task.identities().stream()
+                    .anyMatch(identity -> identity.testClass().contains("ItemRestIT"))) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        Cli first;
+        try {
+            first = run(interrupted,
+                    "--history", historyFile.toString(),
+                    "--retention", "20,30",
+                    "--plan", plan.toString(),
+                    "--results", results.toString(),
+                    "--metrics", metrics.toString(),
+                    "--universe", "4");
+        } finally {
+            // A retry driver clears the flag the cancelled attempt left set.
+            Thread.interrupted();
+        }
+
+        assertEquals(ExecuteCommand.EXIT_EXECUTION_FAILED, first.rc(), first.err());
+        assertEquals(1, interrupted.tasks.size(), "no group is dispatched after the interrupt");
+        // No partial JSON: both files are complete and parseable, and every
+        // selected identity has a terminal verdict (never a truncated array).
+        List<ExecuteCommand.ExecutionResultRow> firstRows =
+                ExecuteCommand.parseResults(Files.readString(results));
+        assertEquals(2, firstRows.size(), "the interrupted attempt reports every selected identity");
+        assertTrue(firstRows.stream().allMatch(row -> row.state().isTerminal()));
+        ExecuteCommand.ExecutionResultRow unexecuted = firstRows.stream()
+                .filter(row -> row.testClass().contains("ATest"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(ExecutionState.FAILED, unexecuted.state(), "a test that never ran is not green");
+        MetricsReport.fromJson(Files.readString(metrics)); // metrics JSON is complete too
+
+        // Retry to the SAME output paths: it must replace the interrupted
+        // attempt with a complete, all-DONE result.
+        FakeTestRunner retry = new FakeTestRunner();
+        Cli second = run(retry,
+                "--history", historyFile.toString(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "4");
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, second.rc(), second.err());
+        assertEquals(2, retry.tasks.size(), "the retry executes every group again");
+        List<ExecuteCommand.ExecutionResultRow> retryRows =
+                ExecuteCommand.parseResults(Files.readString(results));
+        assertEquals(2, retryRows.size());
+        assertTrue(retryRows.stream().allMatch(row -> row.state() == ExecutionState.DONE),
+                "the retry must leave no FAILED row from the interrupted attempt");
+        assertEquals(2, MetricsReport.fromJson(Files.readString(metrics)).executedTests());
+    }
+
+    @Test
     void firstFeedbackDurationFollowsResultOrderNotPlanOrder() throws IOException {
         // Wave 1 lists the slow test first; the executor returns identities in
         // its deterministic order, which is the completion order observed here.
