@@ -31,9 +31,11 @@
 #       instead of only grepping for wiring strings. Executable parts need javac and
 #       the local .m2 runtime jars, and are skipped on a bare CI runner.
 #   SQL a changed .sql file forces the full reactor: the real affected.sh (stub
-#       index tool) appends a force_full reason for a .sql-only AND a mixed
-#       .sql+java diff, leaves the marker absent without .sql, and the workflow's
-#       real force_full arm still turns that marker into the full-reactor run.
+#       index tool) appends a force_full reason for a .sql-only, a mixed
+#       .sql+java diff and a case-variant UP.SQL, one line per changed file
+#       (two .sql files -> two reasons), leaves the marker absent without .sql,
+#       and the workflow's own output block + real force_full arm turn that
+#       marker into the full-reactor run.
 #
 # Usage: tools/test-graph/tests/run-local-checks.sh
 set -uo pipefail
@@ -445,7 +447,7 @@ STUB
     # 5) reflection marker present -> must force the full reactor, never a skip.
     rc="$(run_case force dspace-api/src/main/java/org/x/New.java "" "" 1)"
     { [ "$rc" -eq 0 ] && ! grep -q '^skip=1$' "$d/out" && grep -q '^blast=1$' "$d/out" \
-        && grep -q 'Reflection safety net' "$d/force.log"; } \
+        && grep -q 'force_full marker' "$d/force.log"; } \
       || { echo "  S10 reflection marker ignored (rc=$rc):"; sed 's/^/    /' "$d/force.log"; ok=0; }
   fi
 
@@ -553,7 +555,7 @@ ac01() {
 
   # 3) reflection marker -> full suite, marker printed.
   out="$(arm true true "" "" "docs/x.md" 2>&1)"
-  expect "force-full" "Reflection safety net" "$out"
+  expect "force-full" "force_full marker" "$out"
   expect "force-full" "reflection probe" "$out"
   expect_line "force-full" "$FULL_REACTOR" "$out"
 
@@ -761,8 +763,8 @@ PY
 # force_full arm. Other unclassified files keep their current fallback.
 # ---------------------------------------------------------------------------
 sqlforce() {
-  local af="$TG/affected.sh" d base head rc ok=1 body out
-  local sql_head java_head mixed_head
+  local af="$TG/affected.sh" d base head rc ok=1 body out out_block ff ff_absent n
+  local sql_head java_head mixed_head upper_head two_head
   d="$(newtmp)"
   mkdir -p "$d/tools/test-graph"
   cp "$af" "$d/tools/test-graph/affected.sh"
@@ -792,12 +794,22 @@ STUB
     printf 'package org.dspace.impact;\npublic class Changed { int z; }\n' \
       > dspace-api/src/main/java/org/dspace/impact/Changed.java
     git add -A && git commit -qm mixed
+    printf 'ALTER TABLE x ADD w INT;\n' \
+      > dspace-api/src/main/resources/org/dspace/storage/rdbms/sql/UP.SQL
+    git add -A && git commit -qm upper
+    printf 'ALTER TABLE x ADD a INT;\n' \
+      > dspace-api/src/main/resources/org/dspace/storage/rdbms/sql/002-a.sql
+    printf 'ALTER TABLE x ADD b INT;\n' \
+      > dspace-api/src/main/resources/org/dspace/storage/rdbms/sql/003-b.sql
+    git add -A && git commit -qm two
   ) || { fail "SQL force_full fixture repo init failed"; return; }
 
-  base="$(git -C "$d" rev-parse HEAD~3)"
-  sql_head="$(git -C "$d" rev-parse HEAD~2)"
-  java_head="$(git -C "$d" rev-parse HEAD~1)"
-  mixed_head="$(git -C "$d" rev-parse HEAD)"
+  base="$(git -C "$d" rev-parse HEAD~5)"
+  sql_head="$(git -C "$d" rev-parse HEAD~4)"
+  java_head="$(git -C "$d" rev-parse HEAD~3)"
+  mixed_head="$(git -C "$d" rev-parse HEAD~2)"
+  upper_head="$(git -C "$d" rev-parse HEAD~1)"
+  two_head="$(git -C "$d" rev-parse HEAD)"
 
   run_affected() { # $1=label $2=base $3=head
     ( cd "$d" && STUB_LOG="$d/stub-$1.log" bash tools/test-graph/affected.sh \
@@ -819,6 +831,34 @@ STUB
     if [ -s "$d/stub-sql-only.log" ]; then
       echo "  SQL .sql-only was routed into a lookup arm: $(cat "$d/stub-sql-only.log")"; ok=0
     fi
+  fi
+
+  # (a2) case-variant UP.SQL is a migration too: a case-sensitive glob would
+  # leave the marker absent and let it ride the touched-module fallback.
+  run_affected upper "$mixed_head" "$upper_head"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "  SQL UP.SQL affected.sh failed (rc=$rc):"; sed 's/^/    /' "$d/upper.log"; ok=0
+  else
+    grep -qF 'UP.SQL' "$d/out-upper/force_full" 2>/dev/null \
+      || { echo "  SQL UP.SQL did not append a force_full reason"; ok=0; }
+    if [ -s "$d/stub-upper.log" ]; then
+      echo "  SQL UP.SQL was routed into a lookup arm: $(cat "$d/stub-upper.log")"; ok=0
+    fi
+  fi
+
+  # (a3) the marker is append-only: two changed .sql files must leave TWO reason
+  # lines (a single `>` would keep only the last one).
+  run_affected two "$upper_head" "$two_head"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "  SQL two-.sql affected.sh failed (rc=$rc):"; sed 's/^/    /' "$d/two.log"; ok=0
+  else
+    n="$(grep -c 'sql migration changed' "$d/out-two/force_full" 2>/dev/null || true)"
+    [ "${n:-0}" -eq 2 ] \
+      || { echo "  SQL two .sql files produced ${n:-0} reason line(s), want 2"; ok=0; }
+    for f in 002-a.sql 003-b.sql; do
+      grep -qF "$f" "$d/out-two/force_full" 2>/dev/null \
+        || { echo "  SQL two .sql reasons missing $f"; ok=0; }
+    done
   fi
 
   # (b) mixed .sql + .java diff: the marker still carries the SQL reason, and the
@@ -845,18 +885,40 @@ STUB
   fi
 
   # (d) the workflow's real force_full consumer still turns the SQL marker into
-  # the full-reactor arm (same extraction the AC01 probe uses).
+  # the full-reactor arm (same extraction the AC01 probe uses). FORCE_FULL is
+  # derived by executing the affected step's own GITHUB_OUTPUT block against the
+  # marker, not hardcoded here: a flipped true/false must fail this probe.
   body="$(extract_decision_body)"
+  out_block="$(awk '
+    /echo "ut_csv<<EOF"/ { f=1; print "{"; print; next }
+    f && /^[[:space:]]*\} >> "\$GITHUB_OUTPUT"/ { print; exit }
+    f
+  ' "$AFFECTED_YML")"
   if [ ! -s "$d/out-sql-only/force_full" ]; then
     echo "  SQL consumer: no marker from the .sql-only run to feed the arm"; ok=0
   elif [ -z "$body" ]; then
     echo "  SQL consumer: could not extract the legacy decision body"; ok=0
+  elif [ -z "$out_block" ]; then
+    echo "  SQL consumer: could not extract the affected step's output block"; ok=0
   else
     mkdir -p "$d/consumer/target/test-graph/affected" "$d/consumer/dspace-api/target"
     cp "$d/out-sql-only/force_full" "$d/consumer/target/test-graph/affected/force_full"
+    derive() { # $1=GITHUB_OUTPUT file -> the force_full value the workflow emits
+      ( cd "$d/consumer" && GITHUB_OUTPUT="$1" UT_CSV='' IT_CSV='' DB="$d/db.sqlite" \
+          bash -c "$out_block" ) >/dev/null 2>&1
+      sed -n 's/^force_full=//p' "$1" 2>/dev/null
+    }
+    ff="$(derive "$d/consumer/ff-with")"
+    rm -f "$d/consumer/target/test-graph/affected/force_full"
+    ff_absent="$(derive "$d/consumer/ff-without")"
+    cp "$d/out-sql-only/force_full" "$d/consumer/target/test-graph/affected/force_full"
+    [ "$ff" = "true" ] \
+      || { echo "  SQL consumer: output block did not emit force_full=true from the marker (got '$ff')"; ok=0; }
+    [ "$ff_absent" = "false" ] \
+      || { echo "  SQL consumer: output block emitted force_full='$ff_absent' without a marker"; ok=0; }
     {
       echo 'mvn() { printf "MVN %s\n" "$*"; }'
-      echo "BASELINE_FOUND=true FORCE_FULL=true UT_CSV='' IT_CSV=''"
+      echo "BASELINE_FOUND=true FORCE_FULL=$ff UT_CSV='' IT_CSV=''"
       echo "CHANGED='dspace-api/src/main/resources/org/dspace/storage/rdbms/sql/migration.sql'"
       echo ". '$TG/pipeline-lib.sh'"
       printf '%s\n' "$body"

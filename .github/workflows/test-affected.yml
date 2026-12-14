@@ -260,8 +260,8 @@ jobs:
             else
               echo "baseline_found=false"
             fi
-            # Reflection safety net marker (ASM phase 0): affected.sh leaves
-            # force_full when a changed class touches reflection.
+            # force_full marker: affected.sh leaves it when it cannot trust
+            # the index (reflection, a changed SQL migration, an exit-3 lookup).
             if [ -f target/test-graph/affected/force_full ]; then
               echo "force_full=true"
             else
@@ -476,10 +476,11 @@ jobs:
             mvn -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false \
               -DfailIfNoTests=false
           elif [ "$FORCE_FULL" = "true" ]; then
-            # Reflection safety net (ASM phase 0): a changed class touches
-            # Class.forName / loadClass / ServiceLoader / reflection, which the
-            # static class graph cannot resolve — fail closed with the full suite.
-            echo "Reflection safety net -> running the FULL reactor suite (UT + IT)."
+            # force_full marker: a changed class touches reflection
+            # (Class.forName / loadClass / ServiceLoader), a SQL migration
+            # changed, or an index lookup was unusable - the static graph
+            # cannot resolve those, so fail closed with the full suite.
+            echo "force_full marker -> running the FULL reactor suite (UT + IT)."
             cat target/test-graph/affected/force_full 2>/dev/null || true
             mvn -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false \
               -DfailIfNoTests=false
