@@ -24,6 +24,8 @@ class CorpusManifestFileTest {
 
     private static final String SAMPLING_RULE = "systematic every k-th merged PR "
             + "sorted by (mergedAt, pr), k = ceil(population / target)";
+    private static final String WINDOW_FROM = "2025-12-01T00:00:00Z";
+    private static final String WINDOW_TO = "2026-11-30T23:59:59Z";
 
     /** Walks up from the working directory to the repository root. */
     private static Path repoRoot() {
@@ -46,6 +48,10 @@ class CorpusManifestFileTest {
 
         assertEquals(CorpusManifest.SCHEMA_VERSION, manifest.schemaVersion());
         assertEquals(SAMPLING_RULE, manifest.samplingRule());
+        // The protocol window is pre-registered: compare it with the literals,
+        // never with the manifest's own values.
+        assertEquals(WINDOW_FROM, manifest.window().from());
+        assertEquals(WINDOW_TO, manifest.window().to());
         assertTrue(
                 manifest.minimumCorpusSize() >= CorpusManifest.MINIMUM_CORPUS_SIZE,
                 "minimumCorpusSize below the protocol floor: " + manifest.minimumCorpusSize());
@@ -54,8 +60,8 @@ class CorpusManifestFileTest {
                 "corpus has fewer than " + CorpusManifest.MINIMUM_CORPUS_SIZE
                         + " entries: " + manifest.entries().size());
 
-        Instant from = Instant.parse(manifest.window().from());
-        Instant to = Instant.parse(manifest.window().to());
+        Instant from = Instant.parse(WINDOW_FROM);
+        Instant to = Instant.parse(WINDOW_TO);
         Set<String> commits = new HashSet<>();
         for (CorpusManifest.CorpusEntry entry : manifest.entries()) {
             assertTrue(commits.add(entry.commit()), "duplicate commit: " + entry.commit());

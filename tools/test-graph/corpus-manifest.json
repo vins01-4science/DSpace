@@ -1112,6 +1112,11 @@
       "mergedAt": "2026-05-20T14:01:37Z"
     },
     {
+      "commit": "27700368d617638b85d2a7e3b52534038b7a9d7d",
+      "pr": 1,
+      "mergedAt": "2026-05-20T14:32:51Z"
+    },
+    {
       "commit": "23d7546518f01f2783411c252801f6f8ad975f62",
       "pr": 12478,
       "mergedAt": "2026-05-20T14:39:06Z"
@@ -2053,5 +2058,5 @@
     "to": "2026-11-30T23:59:59Z"
   },
   "minimumCorpusSize": 300,
-  "notes": "M5 replay corpus, registered 2026-12-14; source main@7f14f4792e69; population 409; target 409; k 1; sampled 409; exclusions: globalConfig 0 (skipped: strict population 283 < 300 floor, would exclude 126), unbuildable 0, alreadyInManifest 0"
+  "notes": "M5 replay corpus, registered 2026-12-14 (DEVIATION: global-config exclusion skipped (strict population 284 < 300 floor, 126 would be excluded); population source main, not worktree HEAD); source main@7f14f4792e69; repro: --rev main --date 2026-12-14 --skip-global-config-exclusion; population 410; target 410; k 1; sampled 410; exclusions: globalConfig 0, unbuildable 0, alreadyInManifest 0 (fresh registration); reachability: 138/410 sampled entries are not ancestors of HEAD; blastReFrom HEAD"
 }

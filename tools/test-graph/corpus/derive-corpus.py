@@ -13,17 +13,19 @@ What it does
 2. Recognises merged PRs by their landing commit:
    * a merge commit whose subject is ``Merge pull request #N ...``;
    * a squash merge whose subject ends with ``(#N)``.
-   A PR can land more than once in the history (re-merges, backports): the
-   earliest landing instant wins, ties are broken by commit hash.
+   A PR is identified by ``(number, landing subject)``, never by its number
+   alone: this repository contains merged fork histories, so the same number
+   can name different PRs (a 2012 ``#1`` and a 2026 ``#1`` from
+   ``jhu-sheridan-libraries``).  Re-merges of the same PR keep the same
+   subject and collapse to the earliest landing; collisions keep both.
 3. Keeps PRs whose landing instant is inside the closed window
    ``2025-12-01T00:00:00Z .. 2026-11-30T23:59:59Z`` and whose landed diff
    touches at least one ``.java`` file.
 4. Excludes the protocol exclusions: global-configuration changes (the
-   ``BLAST_RE`` surface of ``tools/test-graph/pipeline-lib.sh``), unbuildable
-   merge commits (an explicit, empty-by-default list) and commits already in
-   the manifest (empty for a fresh registration, which always re-derives).
-   Global-configuration exclusions can be skipped with
-   ``--skip-global-config-exclusion`` when they would break the floor.
+   ``BLAST_RE`` surface of ``tools/test-graph/pipeline-lib.sh``, read from
+   ``--rev`` first), unbuildable merge commits (an explicit, empty-by-default
+   list) and commits already in the manifest (empty for a fresh registration,
+   which always re-derives).
 5. Sorts by ``(mergedAt, pr)`` and takes the systematic sample of ranks
    ``1, 1 + k, 1 + 2k, ...`` with ``k = ceil(population / target)``.  When the
    sample would be below the pre-registered floor of 300 the target is raised
@@ -41,6 +43,11 @@ far below the pre-registered floor.  ``--skip-global-config-exclusion`` exists
 for the same reason: the strict global-configuration exclusion can leave fewer
 than 300 eligible PRs, in which case the floor wins and the skip is recorded in
 ``notes`` together with the number of PRs that would have been excluded.
+``--strict-report PATH`` writes the strict reconciliation (eligible count,
+shortfall, waiver proposal) without touching the manifest.
+
+``--date`` defaults to the committer date of the ``--rev`` tip, so reruns are
+byte-identical; pass it explicitly to record the actual registration date.
 
 Requires only git and the Python 3 standard library.
 """
@@ -82,6 +89,14 @@ def git(repo: Path, *args: str) -> str:
     return result.stdout
 
 
+def try_git(repo: Path, *args: str) -> str | None:
+    """Like :func:`git` but returns ``None`` when the command fails."""
+    try:
+        return git(repo, *args)
+    except subprocess.CalledProcessError:
+        return None
+
+
 def parse_instant(value: str) -> datetime:
     """Parse a git ISO-8601 date (with offset) into an aware UTC datetime."""
     if value.endswith("Z"):
@@ -94,19 +109,24 @@ def format_instant(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def load_blast_re(repo: Path) -> str:
-    """Read the global-configuration surface from the pipeline library.
+def load_blast_re(repo: Path, rev: str) -> tuple[str, str]:
+    """Read the global-configuration surface from ``rev``'s pipeline library.
 
     The regular expression lives in exactly one place
     (``tools/test-graph/pipeline-lib.sh``) so the corpus cannot drift from
-    the selector's own blast-radius definition.
+    the selector's own blast-radius definition.  The file may not exist on
+    older revisions (the upstream mainline predates the test-graph tooling):
+    in that case ``HEAD`` is used and the fallback is recorded in the notes.
     """
-    pipeline_lib = repo / "tools" / "test-graph" / "pipeline-lib.sh"
-    for line in pipeline_lib.read_text(encoding="utf-8").splitlines():
-        match = BLAST_RE_LINE.match(line)
-        if match:
-            return match.group(1)
-    raise SystemExit(f"BLAST_RE not found in {pipeline_lib}")
+    for ref in (rev, "HEAD"):
+        content = try_git(repo, "show", f"{ref}:tools/test-graph/pipeline-lib.sh")
+        if content is None:
+            continue
+        for line in content.splitlines():
+            match = BLAST_RE_LINE.match(line)
+            if match:
+                return match.group(1), ref
+    raise SystemExit(f"BLAST_RE not found in {rev} or HEAD")
 
 
 def list_commits(repo: Path, rev: str) -> list[tuple[str, list[str], str, str]]:
@@ -146,21 +166,70 @@ def changed_files(repo: Path, commit: str) -> list[str]:
     return sorted({line for line in raw.splitlines() if line})
 
 
-def dedupe_by_pr(
-    candidates: list[tuple[datetime, int, str]]
-) -> list[tuple[datetime, int, str]]:
-    """One landing per PR: earliest instant, then smallest commit hash."""
-    best: dict[int, tuple[datetime, int, str]] = {}
-    for merged_at, pr, commit in candidates:
-        current = best.get(pr)
+# A landing is (mergedAt, pr, commit, subject).
+Landing = tuple[datetime, int, str, str]
+
+
+def dedupe_landings(candidates: list[Landing]) -> list[Landing]:
+    """One landing per PR identity ``(number, subject)``.
+
+    The earliest instant wins, ties are broken by commit hash.
+    """
+    best: dict[tuple[int, str], Landing] = {}
+    for landing in candidates:
+        merged_at, pr, commit, subject = landing
+        key = (pr, subject)
+        current = best.get(key)
         if current is None or (merged_at, commit) < (current[0], current[2]):
-            best[pr] = (merged_at, pr, commit)
+            best[key] = landing
     return list(best.values())
 
 
+def dedupe_by_pr_number(candidates: list[Landing]) -> dict[int, Landing]:
+    """Legacy identity used for the reconciliation self-check only."""
+    best: dict[int, Landing] = {}
+    for landing in candidates:
+        merged_at, pr, commit, _subject = landing
+        current = best.get(pr)
+        if current is None or (merged_at, commit) < (current[0], current[2]):
+            best[pr] = landing
+    return best
+
+
+def reconcile_window_java(candidates: list[Landing], java_entries: list[Landing]) -> str:
+    """Self-check the two PR enumerations on the in-window Java population.
+
+    The legacy enumeration dedupes by PR number over all history, so a PR whose
+    number was already used by an older landing (a merged fork history) is
+    dropped.  The identity enumeration keeps it.  The difference must be
+    exactly explained by such collisions, never by a silent drop.
+    """
+    legacy = dedupe_by_pr_number(candidates)
+    java_commits = {entry[2] for entry in java_entries}
+    legacy_prs = {pr for pr, entry in legacy.items() if entry[2] in java_commits}
+    identities: dict[int, list[str]] = {}
+    for _merged_at, pr, commit, _subject in java_entries:
+        identities.setdefault(pr, []).append(commit)
+    extra_in_legacy = sum(len(commits) - 1 for pr, commits in identities.items() if pr in legacy_prs)
+    recovered = {pr: commits for pr, commits in identities.items() if pr not in legacy_prs}
+    expected = len(legacy_prs) + extra_in_legacy + sum(len(c) for c in recovered.values())
+    assert expected == len(java_entries), (
+        f"enumeration reconciliation failed: identity {len(java_entries)}, "
+        f"pr-keyed {len(legacy_prs)}, extra {extra_in_legacy}, "
+        f"recovered {sum(len(c) for c in recovered.values())}"
+    )
+    details = ", ".join(
+        f"#{pr} {commits[0][:10]}" for pr, commits in sorted(recovered.items())
+    )
+    return (
+        f"identity {len(java_entries)}, pr-keyed {len(legacy_prs)}, "
+        f"recovered {sum(len(c) for c in recovered.values())} ({details})"
+    )
+
+
 def systematic_sample(
-    eligible: list[tuple[datetime, int, str]], target: int
-) -> tuple[list[tuple[datetime, int, str]], int, int]:
+    eligible: list[Landing], target: int
+) -> tuple[list[Landing], int, int]:
     """Return ``(sample, k, target)`` raising the target until the floor is met."""
     if not eligible:
         return [], 1, target
@@ -171,6 +240,53 @@ def systematic_sample(
         if len(sample) >= MINIMUM_CORPUS_SIZE or target >= population:
             return sample, k, target
         target += 1
+
+
+def write_strict_report(
+    path: Path,
+    rev: str,
+    rev_commit: str,
+    registration_date: str,
+    strict_population: int,
+    excluded_global_config: int,
+    lenient_population: int,
+) -> None:
+    """Write the uncommitted strict-derivation reconciliation and waiver."""
+    shortfall = max(0, MINIMUM_CORPUS_SIZE - strict_population)
+    lines = [
+        "# M5 replay corpus - strict derivation report (uncommitted)",
+        "",
+        "Generated by `tools/test-graph/corpus/derive-corpus.py`; this file is",
+        "not part of the manifest and is not committed.",
+        "",
+        f"- Source ref: `{rev}@{rev_commit}`",
+        f"- Registration date: {registration_date}",
+        f"- Window: {WINDOW_FROM} .. {WINDOW_TO} (closed, inclusive)",
+        f"- Strict eligible PRs (global-configuration exclusion applied): {strict_population}",
+        f"- Pre-registered floor: {MINIMUM_CORPUS_SIZE}",
+        f"- Shortfall: {shortfall}",
+        f"- PRs excluded as global configuration (BLAST_RE): {excluded_global_config}",
+        f"- Registered manifest population (exclusion skipped): {lenient_population}",
+        "",
+        "## Waiver proposal",
+        "",
+        "The pre-registered floor of 300 replayed PRs cannot be reached from",
+        "this repository state: after the protocol exclusions at most",
+        f"{strict_population} merged Java-touching PRs are eligible over the full",
+        "upstream mainline in the fixed window, "
+        f"{shortfall} short of the floor.",
+        "The registered manifest therefore keeps the global-configuration PRs",
+        "and is labelled as a DEVIATION in its notes; those PRs fall back to the",
+        "full suite by design and can only make the recall bound optimistic.",
+        "",
+        "Proposed amendment (the user decides, the protocol is not edited here):",
+        "either accept a strict corpus below the floor as an explicit exception,",
+        "or widen the pre-registered window, or drop the global-configuration",
+        "exclusion from the corpus. Until an amendment is approved the bound",
+        "must be published together with this deviation.",
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -211,31 +327,44 @@ def main(argv: list[str] | None = None) -> int:
         "pre-registered floor when the strict population is below it "
         "(recorded in notes)",
     )
+    parser.add_argument(
+        "--strict-report",
+        type=Path,
+        default=None,
+        help="optional uncommitted markdown report with the strict "
+        "population, the floor shortfall and a waiver proposal",
+    )
     args = parser.parse_args(argv)
 
     repo = Path(__file__).resolve().parents[3]
     output = args.output or repo / "tools" / "test-graph" / "corpus-manifest.json"
     window_from = parse_instant(WINDOW_FROM)
     window_to = parse_instant(WINDOW_TO)
-    blast_re = re.compile(load_blast_re(repo))
+    blast_pattern, blast_source = load_blast_re(repo, args.rev)
+    blast_re = re.compile(blast_pattern)
 
     commits = list_commits(repo, args.rev)
     rev_commit = git(repo, "rev-parse", args.rev).strip()
-    registration_date = args.date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if args.date:
+        registration_date = args.date
+    else:
+        tip_date = git(repo, "show", "-s", "--format=%cI", args.rev).strip()
+        registration_date = parse_instant(tip_date).strftime("%Y-%m-%d")
 
     # Reachability is explicit even though git log already walks only ancestry:
     # the protocol filters the population by reachability from the branch.
     reachable = set(git(repo, "rev-list", args.rev).split())
+    reachable_from_head = set(git(repo, "rev-list", "HEAD").split())
 
-    candidates: list[tuple[datetime, int, str]] = []
+    candidates: list[Landing] = []
     for commit, parents, committed_at, subject in commits:
         if commit not in reachable:
             continue
         pr = pr_number(commit, parents, subject)
         if pr is not None:
-            candidates.append((parse_instant(committed_at), pr, commit))
+            candidates.append((parse_instant(committed_at), pr, commit, subject))
 
-    landings = dedupe_by_pr(candidates)
+    landings = dedupe_landings(candidates)
     in_window = [entry for entry in landings if window_from <= entry[0] <= window_to]
 
     unbuildable: set[str] = set()
@@ -246,35 +375,54 @@ def main(argv: list[str] | None = None) -> int:
             if line.strip()
         }
 
-    eligible: list[tuple[datetime, int, str]] = []
-    excluded_global_config = 0
     excluded_unbuildable = 0
-    for merged_at, pr, commit in in_window:
+    java_entries: list[Landing] = []
+    for landing in in_window:
+        _merged_at, _pr, commit, _subject = landing
         if commit in unbuildable:
             excluded_unbuildable += 1
             continue
-        files = changed_files(repo, commit)
-        if not any(name.endswith(".java") for name in files):
+        if not any(name.endswith(".java") for name in changed_files(repo, commit)):
             continue
-        if any(blast_re.search(name) for name in files):
-            excluded_global_config += 1
-            if not args.skip_global_config_exclusion:
-                continue
-        eligible.append((merged_at, pr, commit))
+        java_entries.append(landing)
 
+    strict_entries = [
+        landing
+        for landing in java_entries
+        if not any(
+            blast_re.search(name) for name in changed_files(repo, landing[2])
+        )
+    ]
+    excluded_global_config = len(java_entries) - len(strict_entries)
+    reconciliation = reconcile_window_java(candidates, java_entries)
+    eligible = java_entries if args.skip_global_config_exclusion else strict_entries
     eligible.sort(key=lambda entry: (entry[0], entry[1]))
     sample, k, target = systematic_sample(eligible, args.target)
 
-    exclusions = (
-        f"globalConfig {0 if args.skip_global_config_exclusion else excluded_global_config}"
-        f"{' (skipped: strict population ' + str(len(eligible) - excluded_global_config) + ' < ' + str(MINIMUM_CORPUS_SIZE) + ' floor, would exclude ' + str(excluded_global_config) + ')' if args.skip_global_config_exclusion else ''}, "
-        f"unbuildable {excluded_unbuildable}, alreadyInManifest 0"
-    )
+    not_reachable = sum(1 for _d, _p, commit, _s in sample if commit not in reachable_from_head)
+    repro = f"--rev {args.rev} --date {registration_date}"
+    if args.skip_global_config_exclusion:
+        repro += " --skip-global-config-exclusion"
+    if args.target != MINIMUM_CORPUS_SIZE:
+        repro += f" --target {args.target}"
+    deviation = []
+    if args.skip_global_config_exclusion:
+        deviation.append(
+            "global-config exclusion skipped "
+            f"(strict population {len(strict_entries)} < {MINIMUM_CORPUS_SIZE} floor, "
+            f"{excluded_global_config} would be excluded)"
+        )
+    if not_reachable:
+        deviation.append(f"population source {args.rev}, not worktree HEAD")
     notes = (
-        f"M5 replay corpus, registered {registration_date}; "
-        f"source {args.rev}@{rev_commit[:12]}; "
+        f"M5 replay corpus, registered {registration_date}"
+        f"{' (DEVIATION: ' + '; '.join(deviation) + ')' if deviation else ''}; "
+        f"source {args.rev}@{rev_commit[:12]}; repro: {repro}; "
         f"population {len(eligible)}; target {target}; k {k}; sampled {len(sample)}; "
-        f"exclusions: {exclusions}"
+        f"exclusions: globalConfig {0 if args.skip_global_config_exclusion else excluded_global_config}, "
+        f"unbuildable {excluded_unbuildable}, alreadyInManifest 0 (fresh registration); "
+        f"reachability: {not_reachable}/{len(sample)} sampled entries are not ancestors of HEAD; "
+        f"blastReFrom {blast_source}"
     )
     manifest = {
         "schemaVersion": SCHEMA_VERSION,
@@ -284,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
                 "pr": pr,
                 "mergedAt": format_instant(merged_at),
             }
-            for merged_at, pr, commit in sample
+            for merged_at, pr, commit, _subject in sample
         ],
         "samplingRule": SAMPLING_RULE,
         "window": {"from": WINDOW_FROM, "to": WINDOW_TO},
@@ -293,15 +441,27 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
-        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
-    )
+    output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    if args.strict_report is not None:
+        write_strict_report(
+            args.strict_report,
+            args.rev,
+            rev_commit[:12],
+            registration_date,
+            len(strict_entries),
+            excluded_global_config,
+            len(eligible),
+        )
+
     print(
         f"population={len(eligible)} k={k} target={target} sampled={len(sample)} "
-        f"excluded(globalConfig)={excluded_global_config} "
-        f"excluded(unbuildable)={excluded_unbuildable} -> {output}",
+        f"strict={len(strict_entries)} excluded(globalConfig)={excluded_global_config} "
+        f"excluded(unbuildable)={excluded_unbuildable} "
+        f"notReachableFromHead={not_reachable} -> {output}",
         file=sys.stderr,
     )
+    print(f"reconcile: {reconciliation}", file=sys.stderr)
     return 0
 
 
