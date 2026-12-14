@@ -24,14 +24,6 @@ class WaveExecutorTest {
         return results.stream().map(TestExecutionResult::identity).collect(Collectors.toSet());
     }
 
-    private static TestExecutionResult resultOf(
-            List<TestExecutionResult> results, String module) {
-        return results.stream()
-                .filter(result -> result.identity().module().equals(module))
-                .findFirst()
-                .orElseThrow();
-    }
-
     @Test
     void groupsUnitCandidatesOfOneModuleIntoASingleCommand() {
         FakeTestRunner runner = new FakeTestRunner();
@@ -182,7 +174,7 @@ class WaveExecutorTest {
     }
 
     @Test
-    void errorFromRunnerIsConvertedToFailedAndOtherGroupsStillRun() {
+    void errorFromRunnerPropagatesInsteadOfBecomingAFailedResult() {
         FakeTestRunner runner = new FakeTestRunner();
         runner.behavior = task -> {
             if (task.identity().module().equals("dspace-api")) {
@@ -190,15 +182,14 @@ class WaveExecutorTest {
             }
             return List.of(TestExecutionResult.done(task.identity(), 1L));
         };
+        WaveExecutor executor = new WaveExecutor(runner);
 
-        List<TestExecutionResult> results = new WaveExecutor(runner).execute(wave(
+        AssertionError thrown = assertThrows(AssertionError.class, () -> executor.execute(wave(
                 candidate("dspace-api", "org.dspace.a.ATest", TestType.UNIT),
-                candidate("dspace-server-webapp", "org.dspace.app.rest.ItemIT", TestType.INTEGRATION)));
+                candidate("dspace-server-webapp", "org.dspace.app.rest.ItemIT", TestType.INTEGRATION))));
 
-        assertEquals(2, results.size());
-        assertEquals(ExecutionState.FAILED, resultOf(results, "dspace-api").state());
-        assertTrue(resultOf(results, "dspace-api").failureMessage().contains("broken runner"));
-        assertEquals(ExecutionState.DONE, resultOf(results, "dspace-server-webapp").state());
+        assertEquals("broken runner", thrown.getMessage());
+        assertEquals(1, runner.tasks.size(), "a VM error stops the wave, it is never a result");
     }
 
     @Test

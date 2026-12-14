@@ -1,9 +1,13 @@
 package org.dspace.testgraph.scheduler;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -13,6 +17,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -44,7 +49,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void lateWaveSubmittedWhileRunningExecutesAfterItWithoutCancellingIt() {
+    void lateWaveSubmittedWhileRunningExecutesAfterItWithoutCancellingIt() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         SpeculativeScheduler[] holder = new SpeculativeScheduler[1];
         List<ExecutionState> observedWhileRunning = new ArrayList<>();
@@ -69,7 +74,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void duplicateCandidateAcrossWavesExecutesOnce() {
+    void duplicateCandidateAcrossWavesExecutesOnce() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
         ExecutionCandidate duplicated = candidate("org.dspace.a.ATest", TestType.UNIT);
@@ -84,7 +89,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void failureIsPreservedWhenLaterWaveResubmitsTheIdentity() {
+    void failureIsPreservedWhenLaterWaveResubmitsTheIdentity() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         runner.behavior = task -> List.of(task.identity().testClass().endsWith("BrokenTest")
                 ? TestExecutionResult.failed(task.identity(), 1, 5L, "boom")
@@ -104,7 +109,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void fallbackAfterWaveOneWidensWithoutRerunningCompletedTests() {
+    void fallbackAfterWaveOneWidensWithoutRerunningCompletedTests() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
         ExecutionCandidate completed = candidate("org.dspace.a.ATest", TestType.UNIT);
@@ -122,7 +127,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void emptyWaveExecutesNothing() {
+    void emptyWaveExecutesNothing() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
 
@@ -134,7 +139,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void orderingIsDeterministicRegardlessOfSubmissionOrder() {
+    void orderingIsDeterministicRegardlessOfSubmissionOrder() throws Exception {
         FakeTestRunner forwardRunner = new FakeTestRunner();
         FakeTestRunner backwardRunner = new FakeTestRunner();
         SpeculativeScheduler forward = new SpeculativeScheduler(forwardRunner);
@@ -157,7 +162,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void unitAndIntegrationCandidatesAreDispatchedAsSeparateGroups() {
+    void unitAndIntegrationCandidatesAreDispatchedAsSeparateGroups() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
 
@@ -175,7 +180,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void runnerExceptionFailsTheGroupAndFailuresSurviveLaterWaves() {
+    void runnerExceptionFailsTheGroupAndFailuresSurviveLaterWaves() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         runner.behavior = task -> {
             throw new IllegalStateException("maven exploded");
@@ -196,7 +201,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void lateWaveMergesMetadataMonotonicallyWithoutRerunning() {
+    void lateWaveMergesMetadataMonotonicallyWithoutRerunning() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
         ExecutionCandidate unit = candidate("org.dspace.a.ATest", TestType.UNIT);
@@ -213,7 +218,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void allSelectedCandidatesAreAccountedFor() {
+    void allSelectedCandidatesAreAccountedFor() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
 
@@ -230,7 +235,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void drainIsIdempotentAfterEverythingCompleted() {
+    void drainIsIdempotentAfterEverythingCompleted() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
 
@@ -241,7 +246,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void fallbackRejectsNoneReasonAndNullWaves() {
+    void fallbackRejectsNoneReasonAndNullWaves() throws Exception {
         SpeculativeScheduler scheduler = new SpeculativeScheduler(new FakeTestRunner());
 
         assertThrows(IllegalArgumentException.class,
@@ -251,14 +256,14 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void rejectsNullWave() {
+    void rejectsNullWave() throws Exception {
         SpeculativeScheduler scheduler = new SpeculativeScheduler(new FakeTestRunner());
 
         assertThrows(NullPointerException.class, () -> scheduler.submit(null));
     }
 
     @Test
-    void dispatcherThatReturnsNoResultMarksTheGroupFailedInsteadOfStrandingIt() {
+    void dispatcherThatReturnsNoResultMarksTheGroupFailedInsteadOfStrandingIt() throws Exception {
         SpeculativeScheduler scheduler = new SpeculativeScheduler(
                 new CandidateMerger(),
                 candidates -> List.of());
@@ -273,7 +278,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void dispatcherErrorMarksTheGroupFailedAndKeepsDispatching() {
+    void dispatcherErrorPropagatesAndStopsDraining() throws Exception {
         List<String> dispatchedModules = new ArrayList<>();
         WaveDispatcher dispatcher = candidates -> {
             String module = candidates.get(0).module();
@@ -291,13 +296,13 @@ class SpeculativeSchedulerTest {
         scheduler.submit(wave(2, candidate(
                 "dspace-server-webapp", "org.dspace.app.rest.ItemIT", TestType.INTEGRATION)));
 
-        List<TestExecutionResult> produced = scheduler.drain();
+        AssertionError thrown = assertThrows(AssertionError.class, scheduler::drain);
 
-        assertEquals(List.of("dspace-api", "dspace-server-webapp"), dispatchedModules);
-        assertEquals(2, produced.size());
-        assertEquals(ExecutionState.FAILED, stateOf(scheduler, "org.dspace.a.ATest"));
-        assertTrue(scheduler.failures().get(0).failureMessage().contains("dispatcher exploded"));
-        assertEquals(ExecutionState.DONE, stateOf(scheduler, "org.dspace.app.rest.ItemIT"));
+        assertEquals("dispatcher exploded", thrown.getMessage());
+        assertEquals(List.of("dspace-api"), dispatchedModules,
+                "a VM error stops dispatching, it is not converted into a result");
+        assertTrue(scheduler.results().isEmpty(), "a VM error is never recorded as a test failure");
+        assertEquals(ExecutionState.PENDING, stateOf(scheduler, "org.dspace.app.rest.ItemIT"));
     }
 
     @Test
@@ -306,7 +311,6 @@ class SpeculativeSchedulerTest {
         AtomicInteger maxActive = new AtomicInteger();
         CountDownLatch firstStarted = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
-        CountDownLatch secondStarted = new CountDownLatch(1);
         List<String> executed = Collections.synchronizedList(new ArrayList<>());
 
         TestRunner runner = task -> {
@@ -316,9 +320,7 @@ class SpeculativeSchedulerTest {
             try {
                 if (testClass.equals("org.dspace.a.ATest")) {
                     firstStarted.countDown();
-                    releaseFirst.await(10, TimeUnit.SECONDS);
-                } else {
-                    secondStarted.countDown();
+                    releaseFirst.await();
                 }
             } finally {
                 active.decrementAndGet();
@@ -332,22 +334,20 @@ class SpeculativeSchedulerTest {
 
         AtomicReference<List<TestExecutionResult>> firstResults = new AtomicReference<>();
         AtomicReference<List<TestExecutionResult>> secondResults = new AtomicReference<>();
-        Thread first = new Thread(() -> firstResults.set(scheduler.drain()), "drain-1");
-        Thread second = new Thread(() -> secondResults.set(scheduler.drain()), "drain-2");
+        AtomicReference<Throwable> unexpected = new AtomicReference<>();
+        Thread first = drainThread(scheduler, firstResults, unexpected, "drain-1");
+        Thread second = drainThread(scheduler, secondResults, unexpected, "drain-2");
         first.start();
         assertTrue(firstStarted.await(10, TimeUnit.SECONDS));
         second.start();
-        try {
-            assertTrue(!secondStarted.await(300, TimeUnit.MILLISECONDS),
-                    "the second drain must not start a group while the first one runs");
-        } finally {
-            releaseFirst.countDown();
-        }
+        awaitParkedOnDrain(second);
+        releaseFirst.countDown();
         first.join(10_000);
         second.join(10_000);
 
-        assertTrue(!first.isAlive());
-        assertTrue(!second.isAlive());
+        assertNull(unexpected.get(), "no drain may fail");
+        assertTrue(!first.isAlive(), "drain-1 must finish");
+        assertTrue(!second.isAlive(), "drain-2 must finish");
         assertEquals(1, maxActive.get(), "at most one group may run at a time");
         assertEquals(List.of("org.dspace.a.ATest", "org.dspace.app.rest.ItemIT"), executed);
         assertEquals(2, (int) Stream.concat(
@@ -355,7 +355,119 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void interruptStopsDispatchAndLeavesLaterGroupsPendingAndResumable() {
+    void drainWaitingForTheLockIsInterruptedPromptly() throws Exception {
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        TestRunner runner = task -> {
+            firstStarted.countDown();
+            releaseFirst.await();
+            return List.of(TestExecutionResult.done(task.identity(), 1L));
+        };
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+        scheduler.submit(wave(1, candidate("org.dspace.a.ATest", TestType.UNIT)));
+
+        Thread first = new Thread(() -> {
+            try {
+                scheduler.drain();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "drain-1");
+        AtomicReference<Throwable> secondOutcome = new AtomicReference<>();
+        AtomicBoolean interruptFlagRestored = new AtomicBoolean();
+        CountDownLatch secondDone = new CountDownLatch(1);
+        Thread second = new Thread(() -> {
+            try {
+                scheduler.drain();
+            } catch (InterruptedException e) {
+                secondOutcome.set(e);
+                interruptFlagRestored.set(Thread.currentThread().isInterrupted());
+            } finally {
+                secondDone.countDown();
+            }
+        }, "drain-2");
+        first.start();
+        try {
+            assertTrue(firstStarted.await(10, TimeUnit.SECONDS));
+            second.start();
+            awaitParkedOnDrain(second);
+
+            second.interrupt();
+
+            assertTrue(secondDone.await(10, TimeUnit.SECONDS),
+                    "an interrupted drain must stop waiting for the drain lock");
+            assertInstanceOf(InterruptedException.class, secondOutcome.get());
+            assertTrue(interruptFlagRestored.get(), "the interrupt flag must be restored");
+            assertTrue(first.isAlive(), "drain-1 is still running its group");
+        } finally {
+            releaseFirst.countDown();
+        }
+        first.join(10_000);
+        second.join(10_000);
+        assertTrue(!first.isAlive());
+        assertTrue(!second.isAlive());
+    }
+
+    @Test
+    void drainFromInsideADrainReturnsEmptyWithoutDeadlock() {
+        FakeTestRunner runner = new FakeTestRunner();
+        SpeculativeScheduler scheduler = new SpeculativeScheduler(runner);
+        AtomicReference<List<TestExecutionResult>> nested = new AtomicReference<>();
+        runner.onRun = task -> {
+            try {
+                nested.set(scheduler.drain());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        };
+        scheduler.submit(wave(1,
+                candidate("org.dspace.a.ATest", TestType.UNIT),
+                candidate("org.dspace.b.BIT", TestType.INTEGRATION)));
+
+        List<TestExecutionResult> outer = assertTimeoutPreemptively(
+                Duration.ofSeconds(10), scheduler::drain);
+
+        assertEquals(List.of(), nested.get(),
+                "a nested drain must not dispatch the next pending group");
+        assertEquals(2, outer.size());
+        assertEquals(2, runner.tasks.size());
+    }
+
+    private static Thread drainThread(
+            SpeculativeScheduler scheduler,
+            AtomicReference<List<TestExecutionResult>> results,
+            AtomicReference<Throwable> unexpected,
+            String name) {
+        return new Thread(() -> {
+            try {
+                results.set(scheduler.drain());
+            } catch (Throwable throwable) {
+                unexpected.compareAndSet(null, throwable);
+            }
+        }, name);
+    }
+
+    /**
+     * Waits until the thread is parked on the drain lock. A terminated thread
+     * already broke serialization, and the caller's single-group assertion
+     * reports it. The state is polled with an on-spin hint; the deadline only
+     * guards against a hang, it asserts no timing behavior.
+     */
+    private static void awaitParkedOnDrain(Thread thread) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (thread.getState() != Thread.State.WAITING) {
+            if (thread.getState() == Thread.State.TERMINATED) {
+                return;
+            }
+            assertTrue(System.nanoTime() < deadline,
+                    thread.getName() + " never blocked on the drain lock");
+            Thread.onSpinWait();
+        }
+    }
+
+    @Test
+    void interruptStopsDispatchAndLeavesLaterGroupsPendingAndResumable() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         runner.behavior = task -> {
             if (task.identity().testClass().equals("org.dspace.a.ATest")) {
@@ -384,7 +496,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void historicalEnrichmentOrdersPendingGroupsByPriority() {
+    void historicalEnrichmentOrdersPendingGroupsByPriority() throws Exception {
         FakeTestHistorySource history = new FakeTestHistorySource()
                 .withHistory("dspace-api", "org.dspace.a.SlowCleanTest",
                         4, 0, 5000.0, ExecutionState.DONE)
@@ -408,7 +520,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void flakyTestIsDeprioritizedButStillExecutedAndReported() {
+    void flakyTestIsDeprioritizedButStillExecutedAndReported() throws Exception {
         FakeTestHistorySource history = new FakeTestHistorySource()
                 .withHistory("dspace-api", "org.dspace.a.FlakyTest",
                         4, 2, 100.0, ExecutionState.DONE)
@@ -448,7 +560,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void emptyHistoryKeepsDeterministicIdentityOrder() {
+    void emptyHistoryKeepsDeterministicIdentityOrder() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         SpeculativeScheduler scheduler = new SpeculativeScheduler(
                 new CandidateMerger(),
@@ -467,7 +579,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void laterWaveReenrichesTheIdentityFromMergedMetadata() {
+    void laterWaveReenrichesTheIdentityFromMergedMetadata() throws Exception {
         FakeTestRunner runner = new FakeTestRunner();
         SpeculativeScheduler scheduler = new SpeculativeScheduler(
                 new CandidateMerger(),
@@ -489,7 +601,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void historySourceFailureDegradesToNoHistoryAndStillDispatches() {
+    void historySourceFailureDegradesToNoHistoryAndStillDispatches() throws Exception {
         TestHistorySource failing = new TestHistorySource() {
             @Override
             public Optional<TestHistory> history(TestIdentity identity) {
@@ -526,7 +638,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void mixedHistoricalAndDegradedEnrichmentsShareOneTotalOrder() {
+    void mixedHistoricalAndDegradedEnrichmentsShareOneTotalOrder() throws Exception {
         // Identity order is m-a < m-b < m-c. Historical priority says
         // m-c > m-b(degraded) > m-a, so the old "fall back to identity order
         // when either side has no enrichment" comparator forms the cycle
@@ -572,7 +684,7 @@ class SpeculativeSchedulerTest {
     }
 
     @Test
-    void resubmittingAnUnchangedCandidateReusesTheCachedEnrichment() {
+    void resubmittingAnUnchangedCandidateReusesTheCachedEnrichment() throws Exception {
         AtomicInteger historyCalls = new AtomicInteger();
         AtomicInteger executionCalls = new AtomicInteger();
         TestHistorySource counting = new TestHistorySource() {

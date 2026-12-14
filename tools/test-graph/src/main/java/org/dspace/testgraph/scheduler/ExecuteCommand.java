@@ -345,9 +345,16 @@ public final class ExecuteCommand {
         Map<TestIdentity, TestExecutionResult> completion = new LinkedHashMap<>();
         boolean interrupted = false;
         for (ExecutionWave wave : plan.waves()) {
-            List<TestExecutionResult> waveResults = scheduler == null
-                    ? executor.execute(wave)
-                    : scheduler.submitAndDrain(wave);
+            List<TestExecutionResult> waveResults;
+            try {
+                waveResults = scheduler == null
+                        ? executor.execute(wave)
+                        : scheduler.submitAndDrain(wave);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                interrupted = true;
+                break;
+            }
             for (TestExecutionResult result : waveResults) {
                 completion.merge(result.identity(), result, ExecuteCommand::higherPrecedence);
                 byIdentity.merge(result.identity(), result, ExecuteCommand::higherPrecedence);
