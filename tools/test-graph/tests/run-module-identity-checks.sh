@@ -56,13 +56,6 @@ expect_line() { # name needle text (exact line membership)
     no "$1" "missing line '$2' in: $(printf '%s' "$3" | head -c 300)"
   fi
 }
-expect_no_line() { # name needle text
-  if printf '%s\n' "$3" | grep -qxF -- "$2"; then
-    no "$1" "unexpected line '$2'"
-  else
-    ok "$1"
-  fi
-}
 expect_contains() { # name needle haystack
   case "$3" in
     *"$2"*) ok "$1" ;;
@@ -165,20 +158,26 @@ expect_line "old index tags the test with no module" \
 # ---------------------------------------------------------------------------
 # 2. module present for UT and IT FQCNs, aggregate carries it
 # ---------------------------------------------------------------------------
+# DupTest exists in BOTH modules (same FQCN compiled twice): test_modules must
+# keep one row per module, never collapse to one.
 make_index "$TMP/mod-api.sqlite" dspace-api \
   "INSERT INTO cov_test VALUES(0,'org.dspace.core.ContextTest.testOne');
+   INSERT INTO cov_test VALUES(1,'org.dspace.shared.DupTest.testX');
    INSERT INTO cov_class VALUES(0,'org.dspace.shared.Util');
-   INSERT INTO cov_data VALUES(0, x'$(mkblob 0 1 1)');"
+   INSERT INTO cov_data VALUES(0, x'$(mkblob 0 1 1 1 1 1)');"
 add_module "$TMP/mod-api.sqlite" org.dspace.core.ContextTest dspace-api
+add_module "$TMP/mod-api.sqlite" org.dspace.shared.DupTest dspace-api
 
 make_index "$TMP/mod-web.sqlite" dspace-server-webapp \
   "INSERT INTO cov_test VALUES(0,'org.dspace.web.WebIT.testIt');
+   INSERT INTO cov_test VALUES(1,'org.dspace.shared.DupTest.testX');
    INSERT INTO cov_class VALUES(0,'org.dspace.shared.Util');
-   INSERT INTO cov_data VALUES(0, x'$(mkblob 0 1 1)');
+   INSERT INTO cov_data VALUES(0, x'$(mkblob 0 1 1 1 1 1)');
    INSERT INTO cov_class VALUES(1,'org.dspace.web.WebController');
    INSERT INTO cov_data VALUES(1, x'$(mkblob 0 1 1)');
    INSERT INTO class_refs VALUES('org.dspace.web.WebController','org.dspace.api.ApiService','reference');"
 add_module "$TMP/mod-web.sqlite" org.dspace.web.WebIT dspace-server-webapp
+add_module "$TMP/mod-web.sqlite" org.dspace.shared.DupTest dspace-server-webapp
 
 run "$TG" aggregate --out "$TMP/root.sqlite" \
   --db "$TMP/mod-api.sqlite" --db2 "$TMP/mod-web.sqlite"
@@ -195,6 +194,10 @@ expect_line "UT FQCN carries its module" \
   $'dspace-api\torg.dspace.core.ContextTest.testOne' "$(OUT)"
 expect_line "IT FQCN carries its module" \
   $'dspace-server-webapp\torg.dspace.web.WebIT.testIt' "$(OUT)"
+expect_line "duplicate FQCN keeps the api module" \
+  $'dspace-api\torg.dspace.shared.DupTest.testX' "$(OUT)"
+expect_line "duplicate FQCN keeps the webapp module" \
+  $'dspace-server-webapp\torg.dspace.shared.DupTest.testX' "$(OUT)"
 
 # ---------------------------------------------------------------------------
 # 3. cross-module selection keeps the OWNING module of the selected test
@@ -326,6 +329,24 @@ JAVA
         --db "$B/derived.sqlite" >"$TMP/out" 2>"$TMP/err" ) || true
     expect_eq "module identity defaults to the cwd-relative path" "api" \
       "$(q "$B/derived.sqlite" "SELECT module FROM test_modules WHERE test='org.dspace.api.ApiModelTest'")"
+
+    # Nested module passed as an ABSOLUTE path from an unrelated cwd: the
+    # identity must be relative to the repository root (found via .git), never
+    # the directory basename - phase-module.sh passes no --module-name.
+    NESTED_REPO="$TMP/fake-repo"
+    NESTED="$NESTED_REPO/dspace/modules/server"
+    mkdir -p "$NESTED_REPO/.git" "$NESTED/target/classes" "$NESTED/target/test-classes" \
+      "$NESTED/target/per-test" "$NESTED/target/test-graph" "$TMP/elsewhere"
+    cp -r "$MOD/target/classes/." "$NESTED/target/classes/"
+    cp -r "$MOD/target/test-classes/." "$NESTED/target/test-classes/"
+    cp "$MOD/target/per-test/"*.exec "$NESTED/target/per-test/"
+    : >"$NESTED/target/test-graph/edges.tsv"
+    ( cd "$TMP/elsewhere" && bash "$TG" build --module "$NESTED" \
+        --per-test "$NESTED/target/per-test" \
+        --classes "$NESTED/target/classes:$NESTED/target/test-classes" \
+        --db "$TMP/nested.sqlite" >"$TMP/out" 2>"$TMP/err" ) || true
+    expect_eq "nested module identity is repo-root relative" "dspace/modules/server" \
+      "$(q "$TMP/nested.sqlite" "SELECT module FROM test_modules WHERE test='org.dspace.api.ApiModelTest'")"
   fi
 fi
 
@@ -358,6 +379,8 @@ else
   expect_contains "plan has the webapp module row" '"module":"dspace-server-webapp"' "$(OUT)"
   expect_contains "plan keeps the UT class" '"testClass":"org.dspace.core.ContextTest"' "$(OUT)"
   expect_contains "plan keeps the IT class" '"testClass":"org.dspace.web.WebIT"' "$(OUT)"
+  expect_eq "duplicate FQCN yields one candidate per module" "2" \
+    "$(printf '%s' "$(OUT)" | grep -o '"testClass":"org.dspace.shared.DupTest"' | wc -l | tr -d ' ')"
 
   # The workflow's module grouping used `find`: the new path must not call it.
   mkdir -p "$TMP/nofind"

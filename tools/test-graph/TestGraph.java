@@ -1549,12 +1549,13 @@ public class TestGraph {
 
     /**
      * Identity of a module as stored in the index: the module directory made
-     * relative to the working directory (the reactor root in every pipeline
-     * script), with forward slashes, e.g. {@code dspace-api} or
+     * relative to the repository root (or, when no {@code .git} marker is
+     * visible, to the working directory - every pipeline script cds to the
+     * reactor root), with forward slashes, e.g. {@code dspace-api} or
      * {@code dspace/modules/server}. This is the same value the workflows used to
      * re-derive with {@code find}, so {@code (module, FQCN)} is directly
      * comparable. {@code --module-name} overrides it; a module outside the
-     * working directory falls back to its directory name.
+     * repository and the working directory falls back to its directory name.
      */
     private static String moduleIdentity(Map<String, String> opts, Path module) {
         String explicit = opts.get("module-name");
@@ -1562,6 +1563,13 @@ public class TestGraph {
             return explicit.trim().replace('\\', '/');
         }
         Path abs = module.toAbsolutePath().normalize();
+        Path root = repoRoot(abs);
+        if (root != null) {
+            Path rel = root.relativize(abs);
+            if (!rel.toString().isEmpty()) {
+                return rel.toString().replace(File.separatorChar, '/');
+            }
+        }
         Path cwd = Paths.get("").toAbsolutePath().normalize();
         try {
             Path rel = cwd.relativize(abs);
@@ -1573,6 +1581,20 @@ public class TestGraph {
         }
         Path name = abs.getFileName();
         return name == null ? abs.toString().replace(File.separatorChar, '/') : name.toString();
+    }
+
+    /**
+     * Nearest ancestor carrying a {@code .git} entry (a directory in a normal
+     * checkout, a file in a worktree), i.e. the repository root. Null when the
+     * tree has no git metadata (source tarball, test fixture).
+     */
+    private static Path repoRoot(Path start) {
+        Path cur = start;
+        while (cur != null) {
+            if (Files.exists(cur.resolve(".git"))) return cur;
+            cur = cur.getParent();
+        }
+        return null;
     }
 
     private static void buildCmd(Map<String, String> opts) throws Exception {
@@ -2254,6 +2276,13 @@ public class TestGraph {
      * collide by concatenation. meta is excluded (it stores this hash, and
      * source_commit must not change it). Identical content gives an identical
      * hash regardless of insertion order or SQLite file layout.
+     *
+     * <p>The hash is an opaque identity token: readers never recompute it to
+     * check the index, they only compare it with the plan's recorded value. It
+     * therefore changes across tool versions for identical selection content
+     * whenever an optional table is added to {@link #HASHED_TABLES} (as
+     * {@code test_modules} does): the same tests can hash differently, which is
+     * expected and only invalidates plan/index pairings, never an index.</p>
      */
     private static String contentHash(Connection c) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");

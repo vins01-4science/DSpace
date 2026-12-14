@@ -396,8 +396,11 @@ public final class PlanCommand {
     /**
      * Reads module-tagged TestGraph rows: one {@code module<TAB>test} per line.
      * A line without a tab is a plain test token with an unknown module, so the
-     * default {@code impacted --csv} output is valid input too. Blank lines and
-     * {@code #} comments are ignored; module {@code -} means "no module".
+     * default {@code impacted --csv} output is valid input too. refine's text
+     * output appends display metadata ({@code -> [methods]}): it is stripped,
+     * because it is never part of the token (a {@code ->} cannot appear in a
+     * Java FQCN). Blank lines and {@code #} comments are ignored; module
+     * {@code -} means "no module".
      */
     private static List<GraphSelection> graphSelections(String file) throws IOException {
         List<GraphSelection> rows = new ArrayList<>();
@@ -405,6 +408,10 @@ public final class PlanCommand {
             String line = raw.strip();
             if (line.isEmpty() || line.startsWith("#")) {
                 continue;
+            }
+            int arrow = line.indexOf("->");
+            if (arrow >= 0) {
+                line = line.substring(0, arrow).strip();
             }
             int tab = line.indexOf('\t');
             String module = tab < 0 ? "" : line.substring(0, tab).strip();

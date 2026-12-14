@@ -427,6 +427,33 @@ class PlanCommandTest {
     }
 
     @Test
+    void cliReadsRefineTextOutputWithMethodMetadata() throws Exception {
+        Path graph = tmp.resolve("refine.txt");
+        // refine's non-CSV output appends the touched methods: "  -> [m1, m2]".
+        // The bare-class row pins that the metadata is stripped explicitly, not
+        // only as a side effect of dropping a method segment.
+        Files.writeString(graph,
+                "  dspace-api\torg.dspace.core.ContextTest.testOne  -> [testOne]\n"
+                        + "  dspace-api\torg.dspace.core.BareTest  -> [testOne]\n"
+                        + "  org.dspace.core.PlainTest.testTwo  -> [testTwo]\n");
+
+        Cli cli = run(
+                "--commit", "abc123",
+                "--index-version", INDEX_VERSION,
+                "--selection-graph", graph.toString(),
+                "--selection", "dspace-api:org.dspace.core.PlainTest:-");
+
+        assertEquals(0, cli.rc(), cli.err());
+        ExecutionPlan plan = new PlanSerializer().deserialize(cli.out().trim());
+        assertEquals(
+                List.of(
+                        new TestIdentity("dspace-api", "org.dspace.core.BareTest"),
+                        new TestIdentity("dspace-api", "org.dspace.core.ContextTest"),
+                        new TestIdentity("dspace-api", "org.dspace.core.PlainTest")),
+                identities(plan));
+    }
+
+    @Test
     void cliRejectsInvalidClassInGraphFile() throws Exception {
         Path graph = tmp.resolve("bad.tsv");
         Files.writeString(graph, "dspace-api\tnot a class\n");
