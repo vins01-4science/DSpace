@@ -67,6 +67,23 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
+      - name: Install Apache Maven Daemon (mvnd)
+        run: bash tools/ci/install-mvnd.sh
+
+      # Restore-only compile/package cache from the weekly impact-index assemble
+      # job (which runs just before this workflow). Tests always execute.
+      - name: Restore Maven build cache (compile/package only)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.m2/build-cache
+          key: maven-build-cache-${{ runner.os }}-assemble-${{ github.run_id }}
+          restore-keys: |
+            maven-build-cache-${{ runner.os }}-assemble-
+          fail-on-cache-miss: false
+
+      - name: Enable Maven build cache (compile-restore only; tests always run)
+        run: bash tools/ci/enable-build-cache.sh
+
       # Run parallel Maven builds based on the above 'strategy.matrix'
       - name: Run Maven ${{ matrix.type }}
         env:

@@ -76,6 +76,26 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
+      # Warm Maven daemon + restore the weekly assemble compile cache below.
+      # The mvnd wrapper keeps every literal `mvn ...` command in this file
+      # unchanged (and forces -T 1 whenever tests are enabled).
+      - name: Install Apache Maven Daemon (mvnd)
+        run: bash tools/ci/install-mvnd.sh
+
+      # Restore-only: PRs borrow the newest weekly `impact-index` assemble
+      # cache. They never save, so a PR cannot poison main's cache.
+      - name: Restore Maven build cache (compile/package only)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.m2/build-cache
+          key: maven-build-cache-${{ runner.os }}-assemble-${{ github.run_id }}
+          restore-keys: |
+            maven-build-cache-${{ runner.os }}-assemble-
+          fail-on-cache-miss: false
+
+      - name: Enable Maven build cache (compile-restore only; tests always run)
+        run: bash tools/ci/enable-build-cache.sh
+
       # ---- 1. download the baseline index from the targeted base branch ----
       # The baseline is published by both impact-index.yml (weekly full rebuild)
       # and merge-patch.yml (incremental per-merge updates); PRs must resolve the

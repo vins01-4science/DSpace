@@ -71,6 +71,9 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
+      - name: Install Apache Maven Daemon (mvnd)
+        run: bash tools/ci/install-mvnd.sh
+
       # The jars the single-file TestGraph.java tool needs at runtime. Guarded:
       # only fires mvn when a jar is genuinely missing (cold ~/.m2).
       #
@@ -120,14 +123,6 @@ jobs:
               mvn -B -V dependency:get -Dartifact="$artifact"
             fi
           done
-
-      - name: Install listener + test install (skip tests)
-        run: |
-          mvn -B -V install -f dspace-test-trace/pom.xml -DskipTests
-          mvn -B -V install -P-assembly -Ptest-class-graph \
-            -DskipTests -DskipUnitTests=true -DskipIntegrationTests=true \
-            -Denforcer.skip=true -Dcheckstyle.skip=true -Dlicense.skip=true \
-            -Dxml.skip=true -Dspotbugs.skip=true -Dpmd.skip=true
 
       - name: Download previous baseline (latest full or patch)
         id: baseline
@@ -301,6 +296,18 @@ jobs:
           # narrowed run must NOT prune: unrebuilt modules would lose live tests.
           echo "prune=$BLAST" >> "$GITHUB_OUTPUT"
 
+      # Deferred until the baseline and affected set are known: a docs-only,
+      # cold-start or already-current push now skips the full reactor install
+      # entirely. Stubbable in the merge-patch harness like the test step.
+      - name: Install listener + test install (skip tests)
+        if: steps.baseline.outputs.db != '' && steps.affected.outputs.skip != '1'
+        run: |
+          mvn -B -V install -f dspace-test-trace/pom.xml -DskipTests
+          mvn -B -V install -P-assembly -Ptest-class-graph \
+            -DskipTests -DskipUnitTests=true -DskipIntegrationTests=true \
+            -Denforcer.skip=true -Dcheckstyle.skip=true -Dlicense.skip=true \
+            -Dxml.skip=true -Dspotbugs.skip=true -Dpmd.skip=true
+
       - name: Run affected tests with per-test coverage
         id: tests
         if: steps.baseline.outputs.db != '' && steps.affected.outputs.skip != '1'
@@ -345,7 +352,14 @@ jobs:
               -DfailIfNoTests=false verify \
               || { echo "!! full-reactor tests FAILED (see surefire/failsafe summaries above)"; TESTS_FAILED=1; }
           else
-            if [ -n "$UT" ]; then
+            if [ -n "$UT" ] && [ -n "$IT" ]; then
+              # One reactor pass runs both selections: `verify` triggers
+              # failsafe and surefire, so UT+IT no longer pay two full reactor
+              # starts / incremental compile scans.
+              $MVN -Ptest-class-graph -DskipUnitTests=false -DskipIntegrationTests=false \
+                -DfailIfNoTests=false verify "-Dtest=$UT" "-Dit.test=$IT" \
+                || { echo "!! affected unit+integration tests FAILED (see surefire/failsafe summaries above)"; TESTS_FAILED=1; }
+            elif [ -n "$UT" ]; then
               # $MVN unquoted on purpose: job env MVN="mvn -o -B" is a flag string,
               # and word-splitting must apply (a quoted "$MVN" would be one command).
               #
@@ -355,8 +369,7 @@ jobs:
               $MVN -Ptest-class-graph -DskipUnitTests=false -DskipIntegrationTests=true \
                 -DfailIfNoTests=false test "-Dtest=$UT" \
                 || { echo "!! affected unit tests FAILED (see surefire summary above)"; TESTS_FAILED=1; }
-            fi
-            if [ -n "$IT" ]; then
+            elif [ -n "$IT" ]; then
               $MVN -Ptest-class-graph -DskipUnitTests=true -DskipIntegrationTests=false \
                 -DfailIfNoTests=false verify "-Dit.test=$IT" \
                 || { echo "!! affected integration tests FAILED (see failsafe summary above)"; TESTS_FAILED=1; }
@@ -438,6 +451,8 @@ jobs:
         run: |
           mkdir -p target/test-graph/deltas
           total=0
+          mods=()
+          counts=()
           # Scan every dspace* module dir: the test run is reactor-wide, so
           # the .exec files can live in any module.
           for dir in $(ls -d dspace*/ 2>/dev/null); do
@@ -447,16 +462,27 @@ jobs:
             n=$(find "$mod/target/per-test" -name '*.exec' | wc -l)
             [ "$n" -gt 0 ] || continue
             total=$((total + n))
-            echo "delta partial for $mod ($n execs)"
-            # --skip-tests: static + config + build from the .exec files already
-            # produced above (no test re-run, per-test dir is preserved).
-            bash tools/test-graph/phase-module.sh "$mod" --skip-tests \
-              --db-out "target/test-graph/deltas/delta-$mod.sqlite"
+            mods+=("$mod")
+            counts+=("$n")
           done
           if [ "$total" -eq 0 ]; then
             echo "!! affected tests were computed but NO per-test .exec coverage was produced (dead jacoco agent?) — refusing to advance the baseline" >&2
             exit 1
           fi
+          # Partials are independent (each writes its own sqlite file), so fan
+          # them out across bounded workers instead of serialising every module.
+          # --skip-tests: static + config + build from the .exec files already
+          # produced above (no test re-run, per-test dir is preserved).
+          run_delta() {
+            local mod="$1" n="$2"
+            echo "delta partial for $mod ($n execs)"
+            bash tools/test-graph/phase-module.sh "$mod" --skip-tests \
+              --db-out "target/test-graph/deltas/delta-$mod.sqlite"
+          }
+          export -f run_delta
+          for i in "${!mods[@]}"; do
+            printf '%s\t%s\n' "${mods[$i]}" "${counts[$i]}"
+          done | xargs -r -P "${DELTA_JOBS:-4}" -n 2 bash -c 'run_delta "$0" "$1"'
 
       - name: Merge deltas into baseline
         id: merge
