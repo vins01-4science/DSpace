@@ -22,17 +22,16 @@ test-phase reactor passes, cache churn, and serial post-test partial builds.
 
 ## Applied changes
 
-1. **Apache Maven Daemon (mvnd 1.1.0), pinned and checksum-verified**
-   (`tools/ci/install-mvnd.sh`)
-   - Transparent `mvn` wrapper on `PATH`: all existing workflow commands and
-     static harness assertions remain unchanged.
-   - Compile/package/install phases that skip tests use `-T 2` (parallel
-     independent reactor modules). Any command that can run tests (`test`,
-     `verify`, `-DskipUnitTests=false`, `-DskipIntegrationTests=false`,
-     `-DskipTests=false`) is forced to `-T 1` to preserve DSpace test isolation.
-   - Explicit `-T/--threads` from callers wins; `-Dmvnd.maxHeapSize` is passed
-     to the daemon rather than relying on client-only `MAVEN_OPTS`.
-   - Download/checksum failure warns and exits 0, leaving stock Maven working.
+1. **Stock Maven with parallel reactor on compile/package-only installs**
+   - Skip-test reactor installs in `impact-index.yml` and `merge-patch.yml`
+     pass `-T 2` (parallel independent modules). Any phase that can execute
+     tests stays at Maven's default single thread to preserve DSpace test
+     isolation (shared H2/test filesystem state). The legacy decision body in
+     `test-affected.yml` stays byte-compatible with the AC01 harness.
+   - `mvnd` was evaluated and removed after CI run `52163112596` showed no
+     measurable gain: ephemeral runners execute one long Maven invocation, so
+     the daemon was never reused while adding download, memory pressure and
+     wrapper complexity. `-T 2` is stock Maven functionality.
 
 2. **Maven build-cache extension 1.2.3 for compile/package restores only**
    (`tools/ci/enable-build-cache.sh`, CI-only `.mvn/extensions.xml`,
@@ -40,8 +39,8 @@ test-phase reactor passes, cache churn, and serial post-test partial builds.
    - `maven-surefire-plugin` and `maven-failsafe-plugin` are in
      `executionControl/runAlways`: test execution and per-test `.exec`
      coverage are never cached.
-   - Properties are written to `.mvn/maven.config` because mvnd's daemon does
-     not inherit client-JVM system properties from `MAVEN_OPTS`.
+   - Properties are written to `.mvn/maven.config` so every Maven invocation
+     in the workspace reads them consistently.
    - Enabled in `test-affected.yml`, `build.yml`, `shadow-validation.yml`
      (restore-only) and `impact-index.yml` (only the weekly assemble job saves).
    - `impact-index.yml` assembles **both** profile and non-profile outputs into
@@ -68,9 +67,10 @@ test-phase reactor passes, cache churn, and serial post-test partial builds.
    - Build cache intentionally remains disabled here, respecting the handoff's
      documented SNAPSHOT/DSpace-home corruption failure mode.
 
-4. **All heavy workflows use mvnd**
+4. **Workflows use stock Maven**
    `test-affected.yml`, `merge-patch.yml`, `impact-index.yml`, `build.yml`,
-   `shadow-validation.yml`.
+   `shadow-validation.yml` — no external Maven distribution to install or
+   proxy on `PATH`.
 
 ## Expected impact
 
@@ -78,26 +78,26 @@ These are engineering estimates from the handoff time split, not CI rerun
 measurements (no workflow_dispatch benchmark was run here):
 
 - **Test Affected**: the dominant loop is the full reactor install. With a
-  warm main-branch content-addressed cache plus mvnd `-T 2`, compilation and
-  packaging for unchanged modules should be restored instead of rebuilt, with
-  the unchanged ~3s test execution left intact. Expected meaningful reduction
-  from the 4m31s baseline toward the setup/harness floor (roughly 1–2 minutes
-  on cache hit; smaller gain on complete cache miss). The job's actual benefit
-  depends on cache hit rate across commits.
+  warm main-branch content-addressed cache, compilation and packaging for
+  unchanged modules should be restored instead of rebuilt, with the unchanged
+  ~3s test execution left intact. Expected meaningful reduction from the
+  4m31s baseline toward the setup/harness floor (roughly 1–2 minutes on cache
+  hit; smaller gain on complete cache miss). The job's actual benefit depends
+  on cache hit rate across commits.
 - **Merge Patch**: docs-only/cold/skip cases avoid Maven entirely after
   baseline resolution; UT+IT combine removes a second reactor start; parallel
-  deltas overlap the post-test static/index work; mvnd reduces repeated JVM
-  warm-up. Largest absolute savings on the 64m02s path, dominated by actual
-  test runtime which cannot be cached.
+  deltas overlap the post-test static/index work. Largest absolute savings on
+  the 64m02s path, dominated by actual test runtime which cannot be cached.
 - **Impact Index**: shards now restore a fresh weekly cache instead of stale
-  per-module keys, uploads are removed from shards, assemble uses parallel
-  build; one extra non-profile weekly warm-up is a deliberate weekly trade for
-  PR/weekly consumers. Net effect should reduce cache churn and shard compile
-  time; exact assemble time depends on how much the two profile builds share.
-- **Build / Shadow validation**: tests still run in full (by design), but
-  compile/package preparation is reused or parallelized, plus mvnd startup
-  savings. The 36m15s reference validation remains a test-time floor unless
-  the suite itself is sharded or made faster.
+  per-module keys, uploads are removed from shards, assemble uses `-T 2`
+  parallel build; one extra non-profile weekly warm-up is a deliberate weekly
+  trade for PR/weekly consumers. Net effect should reduce cache churn and
+  shard compile time; exact assemble time depends on how much the two profile
+  builds share.
+- **Build / Shadow validation**: tests still run in full (by design);
+  compile/package preparation is reused from cache where available. The
+  36m15s reference validation remains a test-time floor unless the suite
+  itself is sharded or made faster.
 
 ## Validation performed
 
@@ -107,9 +107,13 @@ measurements (no workflow_dispatch benchmark was run here):
   `run-merge-patch-checks.sh` (all passed), `run-plan-ci-checks.sh`
   (51 passed), `run-index-checks.sh` (167 passed),
   `run-shadow-workflow-checks.sh` (passed).
-- End-to-end local smoke test of mvnd 1.1.0 install (checksum verified),
-  transparent wrapper, `.mvn/maven.config` cache properties, build-cache
-  extension load with mvnd, and a second build restored from cache.
+- End-to-end local smoke test of `.mvn/maven.config` cache properties and
+  build-cache extension load with stock Maven.
+- Remote run `52163112596` (PR #37) confirmed the build-cache extension loads
+  and attempts restore; it missed because no `impact-index` seed existed yet.
+  The run also exposed that the PR carried 26 pre-existing local commits, so
+  selection fell back to the full suite (41m04s) and failed two likely
+  environment-dependent tests. `mvnd` was rejected from that evidence.
 
 ## Remaining opportunities (not applied)
 

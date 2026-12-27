@@ -76,12 +76,6 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
-      # Warm Maven daemon + restore the weekly assemble compile cache below.
-      # The mvnd wrapper keeps every literal `mvn ...` command in this file
-      # unchanged (and forces -T 1 whenever tests are enabled).
-      - name: Install Apache Maven Daemon (mvnd)
-        run: bash tools/ci/install-mvnd.sh
-
       # Restore-only: PRs borrow the newest weekly `impact-index` assemble
       # cache. They never save, so a PR cannot poison main's cache.
       - name: Restore Maven build cache (compile/package only)

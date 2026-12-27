@@ -67,9 +67,6 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
-      - name: Install Apache Maven Daemon (mvnd)
-        run: bash tools/ci/install-mvnd.sh
-
       # Restore-only compile/package cache from the weekly impact-index assemble
       # job (which runs just before this workflow). Tests always execute.
       - name: Restore Maven build cache (compile/package only)

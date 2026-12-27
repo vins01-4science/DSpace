@@ -7,7 +7,7 @@
 # compile/package outputs are reused. The generated .mvn/extensions.xml is
 # CI-only and never committed.
 #
-# Uses Maven already available on PATH (the mvnd wrapper when installed).
+# Uses the stock Maven already available on PATH.
 set -euo pipefail
 
 REPO="${GITHUB_WORKSPACE:-$(pwd)}"
@@ -61,8 +61,8 @@ case " $BASE_OPTS " in
   *) BASE_OPTS="$BASE_OPTS -Xmx2048M" ;;
 esac
 # Put the cache properties in .mvn/maven.config (not only MAVEN_OPTS):
-# mvnd's daemon does not inherit client-JVM system properties, while
-# maven.config is read by both Maven and mvnd and forwarded to the build.
+# every Maven invocation in the workspace reads them, independent of how
+# MAVEN_OPTS is propagated.
 touch "$REPO/.mvn/maven.config"
 if ! grep -q 'maven.build.cache.configPath=' "$REPO/.mvn/maven.config"; then
   printf '%s\n' "-Dmaven.build.cache.configPath=$CFG" >> "$REPO/.mvn/maven.config"
@@ -81,12 +81,4 @@ if [ -n "${GITHUB_ENV:-}" ]; then
   echo "$ENV_LINE" >> "$GITHUB_ENV"
 else
   echo "$ENV_LINE"
-fi
-
-# The extension was added after the dependency:get above started a daemon.
-# Stop it once so the next build starts with .mvn/extensions.xml loaded.
-if [ -x "$TMP_ROOT/mvnd-1.1.0/bin/mvnd" ]; then
-  "$TMP_ROOT/mvnd-1.1.0/bin/mvnd" --stop >/dev/null 2>&1 || true
-elif command -v mvnd >/dev/null 2>&1; then
-  mvnd --stop >/dev/null 2>&1 || true
 fi

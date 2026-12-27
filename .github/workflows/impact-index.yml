@@ -93,9 +93,6 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
-      - name: Install Apache Maven Daemon (mvnd)
-        run: bash tools/ci/install-mvnd.sh
-
       # Persist the Maven build-cache directory (the extension's content-
       # addressed store). Run-scoped key: this job is the ONLY writer, so every
       # weekly run refreshes the cache instead of reusing a stale static key.
@@ -169,7 +166,7 @@ jobs:
       # so every module's tests (notably dspace-api's AbstractDSpaceTest) can run.
       - name: Assemble test install (skip tests)
         run: |
-          mvn -B -V install -P-assembly -Ptest-class-graph \
+          mvn -B -V install -P-assembly -Ptest-class-graph -T 2 \
             -DskipTests -DskipUnitTests=true -DskipIntegrationTests=true \
             -Denforcer.skip=true -Dcheckstyle.skip=true -Dlicense.skip=true \
             -Dxml.skip=true -Dspotbugs.skip=true -Dpmd.skip=true
@@ -181,7 +178,7 @@ jobs:
       # buys multi-minute compile/package restores on every PR and weekly build.
       - name: Warm non-profile build cache (skip tests)
         run: |
-          mvn -B -V install -P-assembly \
+          mvn -B -V install -P-assembly -T 2 \
             -DskipTests -DskipUnitTests=true -DskipIntegrationTests=true \
             -Denforcer.skip=true -Dcheckstyle.skip=true -Dlicense.skip=true \
             -Dxml.skip=true -Dspotbugs.skip=true -Dpmd.skip=true
@@ -215,9 +212,6 @@ jobs:
           java-version: 21
           distribution: 'temurin'
           cache: 'maven'
-
-      - name: Install Apache Maven Daemon (mvnd)
-        run: bash tools/ci/install-mvnd.sh
 
       # Restore-only: every shard reads the assemble job's cache for this run.
       # This removes 21 competing cache-save uploads (each previously rewrote a

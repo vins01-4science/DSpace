@@ -71,9 +71,6 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
-      - name: Install Apache Maven Daemon (mvnd)
-        run: bash tools/ci/install-mvnd.sh
-
       # The jars the single-file TestGraph.java tool needs at runtime. Guarded:
       # only fires mvn when a jar is genuinely missing (cold ~/.m2).
       #
@@ -303,7 +300,7 @@ jobs:
         if: steps.baseline.outputs.db != '' && steps.affected.outputs.skip != '1'
         run: |
           mvn -B -V install -f dspace-test-trace/pom.xml -DskipTests
-          mvn -B -V install -P-assembly -Ptest-class-graph \
+          mvn -B -V install -P-assembly -Ptest-class-graph -T 2 \
             -DskipTests -DskipUnitTests=true -DskipIntegrationTests=true \
             -Denforcer.skip=true -Dcheckstyle.skip=true -Dlicense.skip=true \
             -Dxml.skip=true -Dspotbugs.skip=true -Dpmd.skip=true

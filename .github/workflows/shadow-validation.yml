@@ -257,9 +257,6 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
-      - name: Install Apache Maven Daemon (mvnd)
-        run: bash tools/ci/install-mvnd.sh
-
       # Restore-only compile/package cache from weekly impact-index assemble.
       # Surefire/failsafe are runAlways, so the reference suite still runs in
       # full; only unchanged module compilation/packaging is reused.
