@@ -55,7 +55,7 @@ public class DSpaceSamlAuthenticationSuccessHandler implements AuthenticationSuc
 
         samlAttributes.forEach((attributeName, values) -> {
             values.forEach(value -> {
-                logger.info("Incoming SAML attribute: {} = {}", attributeName, value);
+                logger.info("Incoming SAML attribute: {} = {}", attributeName, getLoggableAttributeValue(value));
             });
         });
 
@@ -115,6 +115,17 @@ public class DSpaceSamlAuthenticationSuccessHandler implements AuthenticationSuc
                     logger.warn("No value found for SAML attribute {} in assertion", samlAttributeName);
                 }
             });
+    }
+
+    /**
+     * Return the SAML attribute value to write to the log. Values are redacted unless
+     * {@code authentication-saml.log-attribute-values} is explicitly enabled.
+     */
+    protected String getLoggableAttributeValue(Object value) {
+        if (configurationService.getBooleanProperty("authentication-saml.log-attribute-values", false)) {
+            return String.valueOf(value);
+        }
+        return "[redacted]";
     }
 
     private String getRelyingPartyIdAttributeName() {
