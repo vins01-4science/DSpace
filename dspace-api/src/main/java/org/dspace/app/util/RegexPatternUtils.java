@@ -93,8 +93,12 @@ public class RegexPatternUtils {
         if (input == null) {
             return false;
         }
-        Pattern pattern = computePattern(regex);
-        return pattern != null && pattern.matcher(input).matches();
+        try {
+            Pattern pattern = computePattern(regex);
+            return pattern != null && pattern.matcher(input).matches();
+        } catch (PatternSyntaxException e) {
+            return false;
+        }
     }
 
     private RegexPatternUtils() {}
