@@ -218,6 +218,23 @@ public class OpenSearchControllerIT extends AbstractControllerIntegrationTest {
     }
 
     @Test
+    public void caseInsensitiveSortDirectionTest() throws Exception {
+        getClient().perform(get("/opensearch/search")
+                                .param("query", "")
+                                .param("sort", "dc.date.issued")
+                                .param("sort_direction", "desc"))
+                   .andExpect(status().isOk())
+                   .andExpect(content().contentType("application/atom+xml;charset=UTF-8"));
+
+        getClient().perform(get("/opensearch/search")
+                                .param("query", "")
+                                .param("sort", "dc.date.issued")
+                                .param("sort_direction", "asc"))
+                   .andExpect(status().isOk())
+                   .andExpect(content().contentType("application/atom+xml;charset=UTF-8"));
+    }
+
+    @Test
     public void invalidSortTest() throws Exception {
         //When we call the root endpoint
         getClient().perform(get("/opensearch/search")
