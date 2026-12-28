@@ -22,4 +22,12 @@ public class DateUtilsTest {
         String formatted = DateUtils.format(date);
         assertEquals("2025-10-09T18:53:58Z", formatted);
     }
+
+    @Test
+    public void testParseOaiDateWithOffset() {
+        assertEquals(Instant.parse("2025-10-09T16:53:58Z"),
+                DateUtils.parse("2025-10-09T18:53:58+02:00"));
+        assertEquals(Instant.parse("2025-10-09T18:53:58Z"),
+                DateUtils.parse("2025-10-09T12:23:58-06:30"));
+    }
 }
