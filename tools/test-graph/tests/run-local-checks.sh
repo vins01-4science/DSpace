@@ -541,7 +541,8 @@ ac01() {
   expect_line() { # $1=label $2=exact line $3=output
     printf '%s\n' "$3" | grep -qxF -- "$2" || { echo "  AC01 $1: missing exact line '$2'"; ok=0; }
   }
-  FULL_REACTOR='MVN -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false'
+  RETRIES='-Dsurefire.rerunFailingTestsCount=2 -Dfailsafe.rerunFailingTestsCount=2'
+  FULL_REACTOR="MVN -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false $RETRIES"
 
   # 1) no baseline -> full suite.
   out="$(arm false false "" "" "dspace-api/pom.xml" 2>&1)"; rc=$?
@@ -563,21 +564,21 @@ ac01() {
   out="$(arm true false "FooTest" "FooIT" "dspace-api/src/main/java/X.java" 2>&1)"
   expect "ut+it" "Running UT FooTest + IT FooIT" "$out"
   expect_line "ut+it" \
-    'MVN -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false -Dtest=FooTest -DskipIntegrationTests=false -Dit.test=FooIT' \
+    "MVN -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false -Dtest=FooTest -DskipIntegrationTests=false -Dit.test=FooIT $RETRIES" \
     "$out"
 
   # 5) UT only.
   out="$(arm true false "FooTest" "" "dspace-api/src/main/java/X.java" 2>&1)"
   expect "ut" "Running UT FooTest" "$out"
   expect_line "ut" \
-    'MVN -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false -Dtest=FooTest -DskipIntegrationTests=true' \
+    "MVN -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false -Dtest=FooTest -DskipIntegrationTests=true $RETRIES" \
     "$out"
 
   # 6) IT only.
   out="$(arm true false "" "FooIT" "dspace-api/src/main/java/X.java" 2>&1)"
   expect "it" "Running IT FooIT" "$out"
   expect_line "it" \
-    'MVN -B -V install -P-assembly -DskipIntegrationTests=false -DfailIfNoTests=false -Dit.test=FooIT -DskipUnitTests=true' \
+    "MVN -B -V install -P-assembly -DskipIntegrationTests=false -DfailIfNoTests=false -Dit.test=FooIT -DskipUnitTests=true $RETRIES" \
     "$out"
 
   # 7) docs only -> green exit, no Maven run.
@@ -601,7 +602,7 @@ ac01() {
     'MVN -B -V install -P-assembly -DskipUnitTests=true -DskipIntegrationTests=true -DfailIfNoTests=false' \
     "$out"
   expect_line "module" \
-    'MVN -B -V install -P-assembly -pl dspace-api -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false' \
+    "MVN -B -V install -P-assembly -pl dspace-api -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false $RETRIES" \
     "$out"
 
   # 10) affected.sh output contract: ut.csv/it.csv/ut-fqcn.csv/it-fqcn.csv.
@@ -947,7 +948,7 @@ STUB
       || { echo "  SQL consumer: force_full did not select the full-reactor arm"; ok=0; }
     printf '%s\n' "$out" | grep -qF 'migration.sql' \
       || { echo "  SQL consumer: the SQL marker reason was not printed"; ok=0; }
-    printf '%s\n' "$out" | grep -qxF 'MVN -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false' \
+    printf '%s\n' "$out" | grep -qxF 'MVN -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false -Dsurefire.rerunFailingTestsCount=2 -Dfailsafe.rerunFailingTestsCount=2' \
       || { echo "  SQL consumer: full-reactor Maven line missing"; ok=0; }
   fi
 

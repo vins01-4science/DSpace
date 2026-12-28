@@ -497,16 +497,20 @@ jobs:
           # run. It must never read the M6 plan flag or the plan artifact - the
           # plan is generated in a separate, flag-gated step (rollback = flag
           # off). The local harness extracts this block and exercises every arm.
+          #
+          # Retry known flaky tests twice, matching build.yml's Unit/IT jobs.
+          # Surefire/Failsafe report them as flakes and fail only if all retries fail.
+          FLAKY_RETRIES="-Dsurefire.rerunFailingTestsCount=2 -Dfailsafe.rerunFailingTestsCount=2"
           if [ "$BASELINE_FOUND" = "false" ]; then
             # No baseline impact-index yet — we cannot compute what is affected,
             # so the honest gate is the FULL suite (the pre-impact-testing build).
             echo "No baseline impact-index found -> running the FULL suite (whole reactor, UT + IT)."
             mvn -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false \
-              -DfailIfNoTests=false
+              -DfailIfNoTests=false $FLAKY_RETRIES
           elif printf '%s\n' "$CHANGED" | grep -qE "$BLAST_RE"; then
             echo "High-blast-radius change (pom/config/tools/workflows/src/Dockerfile) -> running the FULL reactor suite (UT + IT)."
             mvn -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false \
-              -DfailIfNoTests=false
+              -DfailIfNoTests=false $FLAKY_RETRIES
           elif [ "$FORCE_FULL" = "true" ]; then
             # force_full marker: a changed class touches reflection
             # (Class.forName / loadClass / ServiceLoader), a SQL migration
@@ -515,19 +519,19 @@ jobs:
             echo "force_full marker -> running the FULL reactor suite (UT + IT)."
             cat target/test-graph/affected/force_full 2>/dev/null || true
             mvn -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false \
-              -DfailIfNoTests=false
+              -DfailIfNoTests=false $FLAKY_RETRIES
           elif [ -n "$UT_CSV" ] && [ -n "$IT_CSV" ]; then
             echo "Running UT $UT_CSV + IT $IT_CSV"
             mvn -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false \
-              -Dtest="$UT_CSV" -DskipIntegrationTests=false -Dit.test="$IT_CSV"
+              -Dtest="$UT_CSV" -DskipIntegrationTests=false -Dit.test="$IT_CSV" $FLAKY_RETRIES
           elif [ -n "$UT_CSV" ]; then
             echo "Running UT $UT_CSV"
             mvn -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false \
-              -Dtest="$UT_CSV" -DskipIntegrationTests=true
+              -Dtest="$UT_CSV" -DskipIntegrationTests=true $FLAKY_RETRIES
           elif [ -n "$IT_CSV" ]; then
             echo "Running IT $IT_CSV"
             mvn -B -V install -P-assembly -DskipIntegrationTests=false -DfailIfNoTests=false \
-              -Dit.test="$IT_CSV" -DskipUnitTests=true
+              -Dit.test="$IT_CSV" -DskipUnitTests=true $FLAKY_RETRIES
           else
             # Not blast-radius and the index found nothing:
             #   - docs-only                          -> genuinely nothing to test
@@ -549,13 +553,13 @@ jobs:
               fi
               echo "Unclassified non-doc change with no known module -> running the FULL suite (safe fallback)."
               mvn -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false \
-                -DfailIfNoTests=false
+                -DfailIfNoTests=false $FLAKY_RETRIES
             else
               echo "Falling back to full suites (UT + IT) of modules: $MODULES"
               mvn -B -V install -P-assembly -DskipUnitTests=true -DskipIntegrationTests=true \
                 -DfailIfNoTests=false
               mvn -B -V install -P-assembly -pl "$MODULES" \
-                -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false
+                -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false $FLAKY_RETRIES
             fi
           fi
           # <<< AC01: legacy decision body
