@@ -8,6 +8,7 @@
 package org.dspace.xoai.util;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
@@ -53,6 +54,12 @@ public class DateUtils {
             ret = format.parse(date, Instant::from);
             return ret;
         } catch (DateTimeParseException ex) {
+            // Also accept ISO-8601 timestamps carrying an explicit offset, e.g. 2008-01-01T02:00:00+02:00
+            try {
+                return OffsetDateTime.parse(date, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant();
+            } catch (DateTimeParseException ignored) {
+                // Not an offset timestamp; try the remaining logical formats below.
+            }
             // If a parse exception, try other logical date/time formats
             // based on the local timezone
             format = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
