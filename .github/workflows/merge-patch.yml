@@ -329,6 +329,9 @@ jobs:
           # below, and a final workflow step fails the job at the end. The index
           # update has its own, independent failure path.
           TESTS_FAILED=0
+          # Retry known flaky tests twice, matching build.yml and test-affected.yml.
+          # Surefire/Failsafe report them as flakes and fail only if all retries fail.
+          FLAKY_RETRIES="-Dsurefire.rerunFailingTestsCount=2 -Dfailsafe.rerunFailingTestsCount=2"
           # Do NOT pass -am here. With -am, dspace-parent is rebuilt inside this
           # reactor, which re-assembles testEnvironment.zip WITHOUT the
           # org.dspace:dspace module (never built by a -am reactor) — that zip is
@@ -346,7 +349,7 @@ jobs:
             # original false-green bug of this workflow.
             echo "Blast-radius change -> running the FULL reactor (UT + IT)."
             $MVN -Ptest-class-graph -DskipUnitTests=false -DskipIntegrationTests=false \
-              -DfailIfNoTests=false verify \
+              -DfailIfNoTests=false $FLAKY_RETRIES verify \
               || { echo "!! full-reactor tests FAILED (see surefire/failsafe summaries above)"; TESTS_FAILED=1; }
           else
             if [ -n "$UT" ] && [ -n "$IT" ]; then
@@ -354,7 +357,7 @@ jobs:
               # failsafe and surefire, so UT+IT no longer pay two full reactor
               # starts / incremental compile scans.
               $MVN -Ptest-class-graph -DskipUnitTests=false -DskipIntegrationTests=false \
-                -DfailIfNoTests=false verify "-Dtest=$UT" "-Dit.test=$IT" \
+                -DfailIfNoTests=false $FLAKY_RETRIES verify "-Dtest=$UT" "-Dit.test=$IT" \
                 || { echo "!! affected unit+integration tests FAILED (see surefire/failsafe summaries above)"; TESTS_FAILED=1; }
             elif [ -n "$UT" ]; then
               # $MVN unquoted on purpose: job env MVN="mvn -o -B" is a flag string,
@@ -364,11 +367,11 @@ jobs:
               # the end, after the index has been merged and published. Test
               # failures or a broken test environment must still surface loudly.
               $MVN -Ptest-class-graph -DskipUnitTests=false -DskipIntegrationTests=true \
-                -DfailIfNoTests=false test "-Dtest=$UT" \
+                -DfailIfNoTests=false $FLAKY_RETRIES test "-Dtest=$UT" \
                 || { echo "!! affected unit tests FAILED (see surefire summary above)"; TESTS_FAILED=1; }
             elif [ -n "$IT" ]; then
               $MVN -Ptest-class-graph -DskipUnitTests=true -DskipIntegrationTests=false \
-                -DfailIfNoTests=false verify "-Dit.test=$IT" \
+                -DfailIfNoTests=false $FLAKY_RETRIES verify "-Dit.test=$IT" \
                 || { echo "!! affected integration tests FAILED (see failsafe summary above)"; TESTS_FAILED=1; }
             fi
             if [ -n "$MODULES" ] && [ -z "$UT" ] && [ -z "$IT" ]; then
@@ -379,7 +382,7 @@ jobs:
               # advances if the index merge itself succeeds.
               echo "Module fallback -> full suites (UT + IT) of: $MODULES"
               $MVN -Ptest-class-graph -pl "$MODULES" -DskipUnitTests=false -DskipIntegrationTests=false \
-                -DfailIfNoTests=false verify \
+                -DfailIfNoTests=false $FLAKY_RETRIES verify \
                 || { echo "!! module-fallback tests FAILED (see surefire/failsafe summaries above)"; TESTS_FAILED=1; }
             fi
           fi
