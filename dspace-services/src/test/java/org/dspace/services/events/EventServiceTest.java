@@ -121,4 +121,19 @@ public class EventServiceTest extends DSpaceAbstractKernelTest {
         }
     }
 
+    @Test
+    public void testUnregisterEventListener() {
+        Event event = new Event("test.event.unregister", "test-resource", "11111", false);
+
+        assertEquals(true, eventService.unregisterEventListener(listenerNoFilter));
+        assertEquals(false, eventService.unregisterEventListener(listenerNoFilter));
+        assertEquals(false, eventService.unregisterEventListener(null));
+
+        eventService.fireEvent(event);
+
+        assertEquals(0, listenerNoFilter.getReceivedEvents().size());
+        assertEquals(1, listenerNameFilter.getReceivedEvents().size());
+        assertEquals(1, listenerBothFilters.getReceivedEvents().size());
+    }
+
 }

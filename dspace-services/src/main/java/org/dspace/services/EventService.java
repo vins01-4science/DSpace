@@ -34,4 +34,12 @@ public interface EventService {
      */
     public void registerEventListener(EventListener listener);
 
+    /**
+     * Unregister an event listener which will no longer be notified when events occur.
+     *
+     * @param listener an implementation of the event listener
+     * @return true if the listener was registered and has been removed, false otherwise
+     */
+    public boolean unregisterEventListener(EventListener listener);
+
 }

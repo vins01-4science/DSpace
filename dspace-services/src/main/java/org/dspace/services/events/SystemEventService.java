@@ -96,6 +96,14 @@ public final class SystemEventService implements EventService {
         this.listenersMap.put(key, listener);
     }
 
+    @Override
+    public boolean unregisterEventListener(EventListener listener) {
+        if (listener == null) {
+            return false;
+        }
+        return this.listenersMap.remove(listener.getClass().getName(), listener);
+    }
+
 
     /**
      * Fires off a local event immediately.
