@@ -94,6 +94,18 @@ public class DSpaceSamlAuthenticationSuccessHandlerTest extends AbstractDSpaceTe
     }
 
     @Test
+    public void testSamlAttributeLogValuesAreRedactedByDefault() {
+        DSpaceSamlAuthenticationSuccessHandler handler = new DSpaceSamlAuthenticationSuccessHandler();
+
+        assertEquals("[redacted]", handler.getLoggableAttributeValue("secret"));
+        assertEquals("[redacted]", handler.getLoggableAttributeValue(42));
+
+        configurationService.setProperty("authentication-saml.log-attribute-values", true);
+        assertEquals("secret", handler.getLoggableAttributeValue("secret"));
+        assertEquals("42", handler.getLoggableAttributeValue(42));
+    }
+
+    @Test
     public void testSamlAttributesAreMappedToRequestAttributes() throws Exception {
         Map<String, List<Object>> samlAttributes = Map.ofEntries(
             Map.entry("saml-given-name", List.of("Diana")),
