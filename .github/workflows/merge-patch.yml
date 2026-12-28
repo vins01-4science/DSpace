@@ -384,6 +384,27 @@ jobs:
             fi
           fi
 
+          # >>> TOOLMOD: standalone tooling tests
+          # tools/test-graph is a standalone Maven project, NOT a module of the
+          # root DSpace reactor. A tools/ change triggers the full-reactor arm
+          # above, but affected.sh still selects tooling test classes; run them
+          # with their own pom so the S4 report guard below sees the reports.
+          TOOL_TESTS=""
+          for sidecar in target/test-graph/affected/ut-fqcn.csv \
+                         target/test-graph/affected/it-fqcn.csv; do
+            [ -f "$sidecar" ] || continue
+            TOOL_TESTS+="$(tr ',' '\n' < "$sidecar" | grep '^org\.dspace\.testgraph\.' || true)"$'\n'
+          done
+          TOOL_TESTS="$(printf '%s' "$TOOL_TESTS" | grep -v '^[[:space:]]*$' | sort -u | paste -sd, - || true)"
+          if [ -n "$TOOL_TESTS" ]; then
+            echo "Running standalone tools/test-graph tests: $TOOL_TESTS"
+            # MF-04: a failure is recorded, not fatal here; the final gate fails
+            # the job after the index update/publication path has run.
+            mvn -B -V -f tools/test-graph/pom.xml test -Dtest="$TOOL_TESTS" \
+              || { echo "!! standalone tools/test-graph tests FAILED"; TESTS_FAILED=1; }
+          fi
+          # <<< TOOLMOD: standalone tooling tests
+
           # S4 (mirror of test-affected.yml): the run is only valid if the selected
           # classes actually produced reports. -DfailIfNoTests=false turns a
           # renamed/stale class into a silent no-op, and a zero-execution run must
