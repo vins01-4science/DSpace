@@ -358,6 +358,23 @@ new_fixture() { # $1 = directory
 #!/usr/bin/env bash
 # Stub Maven: emit one surefire report per selected class, then pass/fail.
 echo "mvn(stub) $*"
+is_tool=0
+for a in "$@"; do [ "$a" = "tools/test-graph/pom.xml" ] && is_tool=1; done
+if [ "$is_tool" = 1 ]; then
+  for a in "$@"; do
+    case "$a" in
+      -Dtest=*)
+        IFS=',' read -ra classes <<< "${a#-Dtest=}"
+        for c in "${classes[@]}"; do
+          [ -z "$c" ] && continue
+          mkdir -p "tools/test-graph/target/surefire-reports"
+          : > "tools/test-graph/target/surefire-reports/TEST-$c.xml"
+        done
+        ;;
+    esac
+  done
+  exit "${STUB_TOOL_RC:-0}"
+fi
 rc="${STUB_MVN_RC:-0}"
 for c in ${STUB_CLASSES:-}; do
   mkdir -p "dspace-api/target/surefire-reports"
@@ -386,6 +403,7 @@ STUB
 # Defaults for the next run_case; each case overrides what it needs.
 CASE_UT=""; CASE_IT=""; CASE_BLAST=0; CASE_MODULES=""; CASE_PRUNE=0; CASE_SKIP=""
 CASE_STUB_CLASSES=FooTest
+CASE_UT_FQCN=""; CASE_IT_FQCN=""; CASE_TOOL_RC=""
 
 # ---------------------------------------------------------------------------
 # One scenario: run tests step -> merge step -> publication gates -> final gate.
@@ -394,12 +412,22 @@ run_case() { # name kind mvn_rc agg_rc
   local name="$1" kind="$2" mvn_rc="$3" agg_rc="$4"
   local UT="$CASE_UT" IT="$CASE_IT" BLAST="$CASE_BLAST" MODULES="$CASE_MODULES"
   local PRUNE="$CASE_PRUNE" SKIP="$CASE_SKIP" STUB_CLASSES="$CASE_STUB_CLASSES"
+  local UT_FQCN="$CASE_UT_FQCN" IT_FQCN="$CASE_IT_FQCN" TOOL_RC="$CASE_TOOL_RC"
   CASE_UT=""; CASE_IT=""; CASE_BLAST=0; CASE_MODULES=""; CASE_PRUNE=0; CASE_SKIP=""
   CASE_STUB_CLASSES=FooTest
+  CASE_UT_FQCN=""; CASE_IT_FQCN=""; CASE_TOOL_RC=""
 
   local d="$D/$name"
   mkdir -p "$d"
   new_fixture "$d"
+  if [ -n "$UT_FQCN" ]; then
+    mkdir -p "$d/target/test-graph/affected"
+    printf '%s\n' "$UT_FQCN" > "$d/target/test-graph/affected/ut-fqcn.csv"
+  fi
+  if [ -n "$IT_FQCN" ]; then
+    mkdir -p "$d/target/test-graph/affected"
+    printf '%s\n' "$IT_FQCN" > "$d/target/test-graph/affected/it-fqcn.csv"
+  fi
 
   local DB="$d/target/test-graph/baseline.sqlite"
   local tests_out="$d/tests.out" merge_out="$d/merge.out"
@@ -414,10 +442,11 @@ run_case() { # name kind mvn_rc agg_rc
     tests_ran=1
     (
       cd "$d" || exit 1
+      PATH="$d/bin:$PATH" \
       GITHUB_WORKSPACE="$d" GITHUB_OUTPUT="$tests_out" MVN="$d/bin/mvn -o -B" \
       UT="$UT" IT="$IT" BLAST="$BLAST" MODULES="$MODULES" PRUNE="$PRUNE" \
       BASE=deadbeef HEAD="$HEAD_SHA" \
-      STUB_MVN_RC="$mvn_rc" STUB_CLASSES="$STUB_CLASSES" \
+      STUB_MVN_RC="$mvn_rc" STUB_CLASSES="$STUB_CLASSES" STUB_TOOL_RC="$TOOL_RC" \
         bash "$D/tests.sh"
     ) > "$d/tests.log" 2>&1
     rc_tests=$?
@@ -537,6 +566,18 @@ run_case() { # name kind mvn_rc agg_rc
         && pass "module-fail: module-fallback command" \
         || fail "module-fail: -pl dspace-api verify not invoked"
       ;;
+    toolmod)
+      grep -q -- '-f tools/test-graph/pom.xml' "$d/tests.log" \
+        && grep -q -- '-Dtest=org.dspace.testgraph.ToolTest' "$d/tests.log" \
+        && grep -q 'report check OK' "$d/tests.log" \
+        && pass "toolmod: standalone tooling tests invoked and satisfy S4" \
+        || fail "toolmod: standalone tooling Maven command missing or S4 failed"
+      ;;
+    toolmod-fail)
+      grep -q -- '-f tools/test-graph/pom.xml' "$d/tests.log" \
+        && pass "toolmod-fail: standalone tooling tests invoked" \
+        || fail "toolmod-fail: standalone tooling Maven command not invoked"
+      ;;
   esac
 }
 
@@ -555,6 +596,20 @@ run_case it-fail test-fail-publish 1 0
 # S10 module fallback fails
 CASE_MODULES=dspace-api CASE_STUB_CLASSES=ModuleTest
 run_case module-fail test-fail-publish 1 0
+
+# tooling test selected alongside a DSpace test: standalone tools/test-graph
+# Maven run must produce its report or S4 fails (the post-merge bug).
+CASE_UT=FooTest \
+  CASE_UT_FQCN="org.dspace.addition.FooTest,org.dspace.testgraph.ToolTest" \
+  CASE_STUB_CLASSES=org.dspace.addition.FooTest
+run_case toolmod all-pass 0 0
+
+# a failing standalone tooling test is recorded (MF-04), not fatal before the
+# index merge; the final gate fails the job.
+CASE_UT=FooTest \
+  CASE_UT_FQCN="org.dspace.addition.FooTest,org.dspace.testgraph.ToolTest" \
+  CASE_STUB_CLASSES=org.dspace.addition.FooTest CASE_TOOL_RC=1
+run_case toolmod-fail test-fail-publish 0 0
 
 # index merge fails
 CASE_UT=FooTest
