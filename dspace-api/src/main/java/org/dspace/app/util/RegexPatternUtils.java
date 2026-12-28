@@ -68,6 +68,39 @@ public class RegexPatternUtils {
         return Pattern.compile(regexFlags + regexPattern);
     }
 
+    /**
+     * Check whether a regex definition is valid without throwing on malformed patterns.
+     *
+     * @param regex regex definition, optionally in <code>/{pattern}/{flags}</code> format
+     * @return true if the regex compiles to a non-null pattern, false if it is blank or invalid
+     */
+    public static boolean isValid(String regex) {
+        try {
+            return computePattern(regex) != null;
+        } catch (PatternSyntaxException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Check whether the whole input matches a regex definition.
+     *
+     * @param regex regex definition, optionally in <code>/{pattern}/{flags}</code> format
+     * @param input string to test, may be null
+     * @return true if a valid pattern matches the full input, false for blank regex, invalid regex or null input
+     */
+    public static boolean matches(String regex, String input) {
+        if (input == null) {
+            return false;
+        }
+        try {
+            Pattern pattern = computePattern(regex);
+            return pattern != null && pattern.matcher(input).matches();
+        } catch (PatternSyntaxException e) {
+            return false;
+        }
+    }
+
     private RegexPatternUtils() {}
 
 }

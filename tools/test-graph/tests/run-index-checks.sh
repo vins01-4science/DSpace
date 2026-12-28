@@ -420,6 +420,8 @@ org.a.SameIT.testA
 org.b.SameIT.testB
 org.dspace.NewFeatureTest.testDedup
 org.c.BareLookupTest
+org.dspace.HarvestRuleTest.DoRule__1
+org.dspace.app.rest.HarvestSettingsControllerIT.GetSettings__1
 EOF
 run env TG_EMIT="$TMP/emit-main.txt" bash "$AFQ/tools/test-graph/affected.sh" \
   --db "$TMP/no-such-fqcn.sqlite" --base HEAD~4 --head HEAD~3 --out "$TMP/aff-fqcn"
@@ -430,13 +432,18 @@ UT_FQ="$(cat "$TMP/aff-fqcn/ut-fqcn.csv")"
 IT_FQ="$(cat "$TMP/aff-fqcn/it-fqcn.csv")"
 # Backward compatibility: the simple-name CSVs are byte-identical (modulo the
 # trailing newline) to the pre-FQCN behavior.
-expect_eq "ut.csv keeps simple names" "BareLookupTest,NewFeatureTest,SomeTest" "$UT_SIMPLE"
-expect_eq "it.csv keeps simple names" "BarITCase,FooIT,OtherITCase,SameIT" "$IT_SIMPLE"
+expect_eq "ut.csv keeps simple names" "BareLookupTest,HarvestRuleTest,NewFeatureTest,SomeTest" "$UT_SIMPLE"
+expect_eq "it.csv keeps simple names" "BarITCase,FooIT,HarvestSettingsControllerIT,OtherITCase,SameIT" "$IT_SIMPLE"
 # Class.method keeps the class FQCN (only the method is stripped), across packages.
+# Per-test keys carry __N even when the JUnit method starts uppercase.
 expect_eq "ut-fqcn.csv keeps fully-qualified class names" \
-  "org.a.SomeTest,org.b.SomeTest,org.c.BareLookupTest,org.dspace.NewFeatureTest" "$UT_FQ"
+  "org.a.SomeTest,org.b.SomeTest,org.c.BareLookupTest,org.dspace.HarvestRuleTest,org.dspace.NewFeatureTest" "$UT_FQ"
 expect_eq "it-fqcn.csv splits UT/IT by simple name and keeps the FQCN" \
-  "org.a.SameIT,org.b.SameIT,org.dspace.OtherITCase,org.x.BarITCase,org.x.FooIT" "$IT_FQ"
+  "org.a.SameIT,org.b.SameIT,org.dspace.OtherITCase,org.dspace.app.rest.HarvestSettingsControllerIT,org.x.BarITCase,org.x.FooIT" "$IT_FQ"
+expect_csv_has "uppercase method with __N keeps its class" "$IT_FQ" \
+  "org.dspace.app.rest.HarvestSettingsControllerIT"
+expect_csv_lacks "uppercase method with __N is not kept as a class token" "$IT_FQ" \
+  "GetSettings__1"
 # Cross-source dedup: one class selected by a lookup and as a changed test file.
 expect_csv_count "ut-fqcn.csv dedups a lookup hit and a changed test file" \
   "$UT_FQ" "org.dspace.NewFeatureTest" 1

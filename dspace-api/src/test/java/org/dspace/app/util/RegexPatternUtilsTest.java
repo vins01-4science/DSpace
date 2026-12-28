@@ -188,6 +188,21 @@ public class RegexPatternUtilsTest extends AbstractUnitTest {
     }
 
     @Test
+    public void testIsValidAndMatchesHelpers() {
+        assertTrue(RegexPatternUtils.isValid("[a-z]+"));
+        assertTrue(RegexPatternUtils.isValid("/[a-z]+/i"));
+        assertFalse(RegexPatternUtils.isValid("[a-z+"));
+        assertFalse(RegexPatternUtils.isValid(""));
+        assertFalse(RegexPatternUtils.isValid(null));
+
+        assertTrue(RegexPatternUtils.matches("/[a-z]+/i", "DSpace"));
+        assertFalse(RegexPatternUtils.matches("[a-z]+", "DSpace"));
+        assertFalse(RegexPatternUtils.matches("[a-z+", "abc"));
+        assertFalse(RegexPatternUtils.matches("", "abc"));
+        assertFalse(RegexPatternUtils.matches("[a-z]+", null));
+    }
+
+    @Test
     public void testMultiFlagRegex() {
         String multilineSensitive = "/[a-z]+/gi";
         Pattern computePattern = RegexPatternUtils.computePattern(multilineSensitive);
