@@ -102,7 +102,7 @@ Introduce a formal execution plan between impact analysis and Maven execution.
 ### Tasks
 
 - [ ] Implement the packaging model decided in M0.
-- [ ] Define test identity as `(module, FQCN)` consumed directly from `TestGraph` (preserving `affected.sh` `ut.csv`/`it.csv` only for backward compatibility).
+- [x] Define test identity as `(module, FQCN)` consumed directly from `TestGraph` (preserving `affected.sh` `ut.csv`/`it.csv` only for backward compatibility).
 - [x] Define `ExecutionPlan`.
 - [x] Define `ExecutionCandidate`.
 - [x] Define `ExecutionWave`.
@@ -295,13 +295,13 @@ Improve execution throughput while preserving Integration Test isolation.
 - [x] Implement configurable worker limits.
 - [x] Group tests by Maven module.
 - [x] Separate UT and IT workers.
-- [ ] Identify shared IT resources.
+- [x] Identify shared IT resources.
 - [x] Implement resource metadata.
 - [x] Implement resource locks.
 - [x] Aggregate Surefire reports.
 - [x] Aggregate Failsafe reports.
 - [x] Handle worker failures.
-- [ ] Preserve reproducible execution plans.
+- [x] Preserve reproducible execution plans.
 
 ### Suggested classes
 
@@ -414,8 +414,8 @@ tools/test-graph/tests/run-local-checks.sh
 - [x] Preserve baseline index retrieval.
 - [ ] Preserve incremental index maintenance.
 - [x] Publish execution metrics.
-- [ ] Add workflow-level timeouts.
-- [ ] Validate cancellation and retry behavior.
+- [x] Add workflow-level timeouts.
+- [x] Validate cancellation and retry behavior.
 
 ### CI rules
 

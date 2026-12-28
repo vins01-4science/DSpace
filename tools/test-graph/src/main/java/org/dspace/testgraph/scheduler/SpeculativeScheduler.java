@@ -30,12 +30,15 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>Concurrency: {@link #drain()} is serialized by a single drain lock, so at
  * most one Maven group runs at a time even when several threads call it. A
- * concurrent caller blocks and then drains whatever is left; this also
- * satisfies SPEC §9 isolation, since two invocations never share a module
- * {@code target/} concurrently. A re-entrant call from inside a runner callback
- * does not nest: it returns an empty list and the outer drain continues.
- * {@link #submit} stays non-blocking with respect to the drain and can feed
- * late waves from another thread while a group runs.</p>
+ * concurrent caller waits interruptibly: on interrupt the flag is restored and
+ * {@link InterruptedException} propagates, leaving the pending groups for a
+ * later drain. A waiting caller that is not interrupted drains whatever is
+ * left once it acquires the lock; this also satisfies SPEC §9 isolation, since
+ * two invocations never share a module {@code target/} concurrently. A
+ * re-entrant call from inside a runner callback does not nest: it returns an
+ * empty list and the outer drain continues. {@link #submit} stays non-blocking
+ * with respect to the drain and can feed late waves from another thread while
+ * a group runs.</p>
  *
  * <p><strong>M4 decision:</strong> the drain lock is deliberately kept instead
  * of being replaced by {@link WorkerPool}. The scheduler's contract is one
@@ -51,7 +54,11 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>All observations are kept, so {@link #failures()} exposes every failure at
  * the end. An interrupt stops dispatching further groups (the current group is
- * recorded as FAILED and later groups stay PENDING for a later drain).</p>
+ * recorded as FAILED and later groups stay PENDING for a later drain). A
+ * dispatcher {@link Error} is never recorded as a test failure: it propagates
+ * to the caller so a VM error is not masked as an ordinary red test. The group
+ * being dispatched is left RUNNING, since a VM error is treated as
+ * unrecoverable and the scheduler is not expected to be resumed afterwards.</p>
  *
  * <p><strong>Historical ranking (M3).</strong> An optional
  * {@link RiskEnrichmentStage} enriches every submitted identity with its
@@ -153,8 +160,12 @@ public final class SpeculativeScheduler {
 
     /**
      * Submits one wave and immediately drains everything that is pending.
+     *
+     * @throws InterruptedException when interrupted while waiting for a
+     *     concurrent drain; the interrupt flag is restored
      */
-    public List<TestExecutionResult> submitAndDrain(ExecutionWave wave) {
+    public List<TestExecutionResult> submitAndDrain(ExecutionWave wave)
+            throws InterruptedException {
         submit(wave);
         return drain();
     }
@@ -165,10 +176,20 @@ public final class SpeculativeScheduler {
      *
      * <p>Calls are serialized across threads; after each group the pending set
      * is recomputed, so waves submitted while a group was running are executed
-     * in the same drain without ever touching the running group.</p>
+     * in the same drain without ever touching the running group. Waiting for
+     * the drain lock is interruptible: the interrupt flag is restored and the
+     * {@link InterruptedException} is propagated to the caller.</p>
+     *
+     * @throws InterruptedException when interrupted while waiting for a
+     *     concurrent drain; the interrupt flag is restored
      */
-    public List<TestExecutionResult> drain() {
-        drainLock.lock();
+    public List<TestExecutionResult> drain() throws InterruptedException {
+        try {
+            drainLock.lockInterruptibly();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        }
         try {
             if (drainingThread == Thread.currentThread()) {
                 return List.of();
@@ -188,9 +209,13 @@ public final class SpeculativeScheduler {
      * Widens the selection after a fallback decision and drains the new
      * candidates. Identities that already have a result are not executed
      * again.
+     *
+     * @throws InterruptedException when interrupted while waiting for a
+     *     concurrent drain; the interrupt flag is restored
      */
     public List<TestExecutionResult> fallback(
-            FallbackReason reason, List<ExecutionWave> wideningWaves) {
+            FallbackReason reason, List<ExecutionWave> wideningWaves)
+            throws InterruptedException {
         Objects.requireNonNull(wideningWaves, "wideningWaves must not be null");
         if (reason == null || reason == FallbackReason.NONE) {
             throw new IllegalArgumentException("fallback requires an actual reason");
@@ -382,6 +407,10 @@ public final class SpeculativeScheduler {
                     groupResults = List.of();
                 }
             } catch (Throwable throwable) {
+                if (throwable instanceof Error error) {
+                    // A VM error is never a test verdict: rethrow instead of masking it.
+                    throw error;
+                }
                 if (throwable instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
                 }

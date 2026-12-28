@@ -199,7 +199,16 @@ unverified), `UNVERIFIED`.
   acquisition, timeouts and inversion detection of its own and `WaveExecutor`
   now injects it optionally, but `SpeculativeScheduler` does not use it, so it
   does not change these residuals.
-- **Status:** OPEN.
+- **Resolution in tree (2026-12-14, branch `ws/mf10`, commits `6330f597ca5`,
+  `fe94d4aec4c`):** `WaveExecutor` and `SpeculativeScheduler` rethrow `Error`
+  instead of recording it as FAILED (sequential and pool paths, with the
+  `ExecutionException`/`CompletionException` chain unwrapped); `drainLock`
+  uses `lockInterruptibly()` and restores the interrupt flag; the 300 ms
+  timing test is replaced by a latch-based parked-state test; a re-entrant
+  drain test was added. Residual: an `Error` leaves the dispatched group
+  `RUNNING` (documented, unrecoverable by contract) and a pending interrupt
+  can be lost when an `Error` is rethrown (low severity).
+- **Status:** **FIXED-IN-TREE** (2026-12-14), reviewed APPROVE.
 
 ### MF-11 — P2: format-v1 baseline pickup is verified for the selective UT and IT paths
 
@@ -413,11 +422,39 @@ unverified), `UNVERIFIED`.
   - `RetentionPolicy` prunes the history store and `ExecuteCommand` applies it
     when `--history`/`--retention` are passed (`ExecuteCommand.java:250-275`);
     `RetentionPolicyTest` (7 tests).
-- **Residual:** `test-affected.yml` does not pass `--history`, so the CI path
-  runs without historical ranking; the service-criticality data source is
-  undecided; survival of history across the weekly index rebuild is not wired.
+- **Residual:** durations persisted in history are per Maven group (the report
+  parser exposes no per-testcase time); the service-criticality data source is
+  undecided. `test-affected.yml` now downloads, passes and re-uploads the
+  history artifact, and `ExecuteCommand` records this run's verdicts before
+  retention pruning, so the store learns across runs.
 - **Owner milestone:** M3.
-- **Status:** **FIXED-IN-TREE** (2026-12-14). Not enabled in CI.
+- **Status:** **FIXED-IN-TREE** (2026-12-14). Enabled in the plan path; the
+  plan path itself is still flag-gated and not live-verified.
+
+### MF-20 — P2: Shadow Validation races the selective artifacts on `synchronize`
+
+- **Evidence (2026-12-14, live on PR #36):** the `pull_request`
+  `synchronize` event starts `shadow-validation.yml` together with
+  `test-affected.yml`; the replay job then finds no `execution-results`
+  artifact (produced minutes later by Test Affected) and ends "not measured"
+  (fail-open, exit 1 in a continue-on-error job). Re-adding the `shadow` label
+  after Test Affected completed made the replay run correctly (run
+  `49239263881`, report artifact published).
+- **Why it matters:** sampled runs triggered by pushes systematically measure
+  nothing unless re-triggered, while still consuming the monthly budget count.
+- **Owner milestone:** M5.
+- **Resolution in tree (2026-12-14, branch `ws/mf20`, commits `eed5c210d4d`,
+  `b5354569c90`):** the replay is triggered by `workflow_run` on Test Affected
+  completion; PR number, head SHA and run id come from the payload (fork PRs
+  resolved from the head SHA); the budget counts published shadow reports
+  instead of workflow starts; an unresolved PR is skipped instead of sampled
+  as PR 0; the manual `shadow` label path only reuses completed runs. Probe:
+  `tests/run-shadow-workflow-checks.sh` (57 assertions, red on the old
+  workflow). Residual: the budget undercounts when the repository retention
+  cap is below 90 days, and the report artifact is charged even when the
+  report step exits 1.
+- **Status:** **FIXED-IN-TREE** (2026-12-14), reviewed APPROVE. `workflow_run`
+  only activates from the default branch's workflow file.
 
 ---
 
@@ -481,8 +518,8 @@ modified by this reconciliation; `PLAN.md` changed only in checkbox lines.
 | Landing the branch | Push of the earlier snapshot is verified (tip `9d7ce0099f3`); the M2-M6 merges at `a25a9415455` were not re-checked against the remote, and merging the real branch PR under the ruleset is not verified | Push the merged branch, open the real PR and merge (self-approval rules included) |
 | CI timings, first feedback, fallback frequency | Measured: baseline rebuild ~16 min, Tooling checks 2m9s/3m21s, selective Test Affected 4m31s (PR #26), selective IT 4m53s (PR #29), full-reactor fallback 40:59 min (PR #25, run `49114358378`). Merge-patch timing and fallback frequency are still missing (gap analysis 2026-12-13) | Run merge-patch and collect fallback frequency across PR runs in `BASELINE.md` §7 |
 | Artifact-size impact | The format-v1 artifact is 2.78× the legacy size (51.7 vs 18.6 MB); transfer time and quota impact were not measured | Measure upload/download time and confirm the retention policy |
-| Recall / selection-ratio baseline | The replay harness (`ReplayHarness`) and the shadow workflow exist, but no corpus has been executed and no report has been published; the 99% Clopper-Pearson bound (§13-QG5) is therefore unmeasured | Run the registered corpus (`CorpusManifest`), publish the reports and compare against the M0 baseline |
-| Plan-driven execution | `ExecuteCommand` is wired into `test-affected.yml` behind `TEST_GRAPH_PLAN` (default `'false'`) and no live PR has enabled it; the legacy arms still run | Enable the flag on a throwaway PR and audit `execution-results` / `execution-metrics` |
+| Recall / selection-ratio baseline | The harness and the shadow workflow execute live (run `49239263881` on PR #36: 1 replay entry; 2 full-suite failures classified flaky on rerun and excluded; 0 unexplained; bound **not met** - 0 counted failure events and the corpus floor unmet), but no registered corpus has been run, so the 99% Clopper-Pearson bound (§13-QG5) is unmeasured | Run the registered corpus (`CorpusManifest`, >= 300 PRs / 368 failure events), publish the reports and compare against the M0 baseline |
+| Plan-driven execution | Live-validated on 2026-12-14 (PR #36, run `49238557339`): 1 planned candidate, `ExecuteCommand` ran it (DONE, exit 0, 5835 ms) and published `execution-results`/`execution-metrics`; rollback validated (run `49239443796`: plan steps skipped with the flag off, legacy path green). The flag stays default-off and the plan is not the sole gate | Keep it off until shadow recall is proven; then enable it as the sole gate |
 | PR gate diff base | Landed at `21632a5dba0`: the diff base is the index `built-from` when verifiable and ancestor of the PR base, unioned with the PR base diff; shallow-fetch fallback is stubbed in the harness, not exercised against a real shallow clone; `merge-patch.yml` still diffs from `built-from` alone | Exercise the fallback on a real shallow checkout and decide whether merge-patch needs the union |
 | §13.1 failure policy in CI | Implemented in the flag-gated plan consumer (`ExecuteCommand`), never exercised live (MF-17) | Run the plan path on a PR where one planned group fails and confirm all groups execute |
 | Index provenance in `gate-integrity` | Split of responsibility documented (MF-18): `gate-integrity` protects the validating code, artifact provenance stays inline in `test-affected.yml`; no independent second check | Decide whether defense in depth warrants a check in `gate-integrity` |

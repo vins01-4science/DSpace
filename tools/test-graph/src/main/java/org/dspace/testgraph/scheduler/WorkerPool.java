@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
@@ -43,12 +44,15 @@ import java.util.concurrent.atomic.AtomicInteger;
  * and {@link #results()} is a deterministic snapshot sorted by
  * {@link TestIdentity#DETERMINISTIC_ORDER}.</p>
  *
- * <p>A worker that throws is not allowed to disappear: every candidate of its
- * group is recorded as {@link ExecutionState#FAILED} with the exception detail,
- * a worker that returns {@code null} or omits a candidate gets the same
- * treatment, and results for identities outside the group are ignored. The
- * pool stays usable after a failure. {@link InterruptedException} thrown by a
- * worker is recorded as a failure and re-set on the worker thread.</p>
+ * <p>A worker that throws an ordinary exception is not allowed to disappear:
+ * every candidate of its group is recorded as {@link ExecutionState#FAILED}
+ * with the exception detail, a worker that returns {@code null} or omits a
+ * candidate gets the same treatment, and results for identities outside the
+ * group are ignored. The pool stays usable after a failure.
+ * {@link InterruptedException} thrown by a worker is recorded as a failure and
+ * re-set on the worker thread. An {@link Error} is not a result: it is rethrown
+ * and its group future completes exceptionally, so a VM error is never masked
+ * as a red test.</p>
  *
  * <p>{@link #executeAll} waits for its futures with
  * {@link CompletableFuture#get()}, which is interruptible (unlike
@@ -241,6 +245,7 @@ public final class WorkerPool implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw e;
         } catch (ExecutionException e) {
+            rethrowVmError(e);
             throw new IllegalStateException("worker submission failed", e.getCause());
         }
         return List.copyOf(merged.values());
@@ -408,6 +413,10 @@ public final class WorkerPool implements AutoCloseable {
                 }
             }
         } catch (Throwable throwable) {
+            if (throwable instanceof Error error) {
+                // A VM error is completed exceptionally, never reported as a result.
+                throw error;
+            }
             if (throwable instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
@@ -478,6 +487,23 @@ public final class WorkerPool implements AutoCloseable {
         return message == null || message.isBlank()
                 ? throwable.getClass().getName()
                 : throwable.getClass().getSimpleName() + ": " + message;
+    }
+
+    /**
+     * Rethrows a VM error hidden anywhere in a future's completion chain, so an
+     * {@link Error} thrown by a worker is never masked as an ordinary failure.
+     * Ordinary failures are left to the caller.
+     */
+    static void rethrowVmError(Throwable throwable) {
+        Throwable current = throwable;
+        while (current != null) {
+            if (current instanceof Error error) {
+                throw error;
+            }
+            boolean wrapped = current instanceof ExecutionException
+                    || current instanceof CompletionException;
+            current = wrapped ? current.getCause() : null;
+        }
     }
 
     private static void shutdown(ExecutorService executor) {

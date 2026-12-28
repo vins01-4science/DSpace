@@ -111,14 +111,14 @@ criterion even though the brief listed AC01–AC10.
 
 | AC | Phase | Requirement (abridged) | PLAN reference | TEST evidence | Status |
 | --- | --- | --- | --- | --- | --- |
-| AC01 | 1 | Existing workflows keep working without the new scheduler. | M6 rollout behind a flag (default off); PLAN §13 release criteria. | AC01 harness probe (`ac01` in `run-local-checks.sh`, PASS 2026-12-14): the legacy decision body never reads `TEST_GRAPH_PLAN`/`execution-plan`/`PlanCommand`, all legacy arms issue the same Maven invocations, `affected.sh` keeps its four-file contract, and exactly the two plan steps are flag-gated (`'false'` default) and `continue-on-error`. Not a live flag-off CI run. | **COVERED** (probe) |
+| AC01 | 1 | Existing workflows keep working without the new scheduler. | M6 rollout behind a flag (default off); PLAN §13 release criteria. | AC01 harness probe (`ac01` in `run-local-checks.sh`, PASS 2026-12-14): the legacy decision body never reads `TEST_GRAPH_PLAN`/`execution-plan`/`PlanCommand`, all legacy arms issue the same Maven invocations, `affected.sh` keeps its four-file contract, and exactly six plan/history steps are flag-gated (`'false'` default), with `continue-on-error` only on the four artifact steps. Not a live flag-off CI run. | **COVERED** (probe) |
 | AC02 | 1 | A production-class change selects tests found through coverage + dependency graph. | Existing TestGraph; M1 consumes `(module, FQCN)`. | Harness F3 stubs the Java tool (tests changed-test provenance only); R2 asserts the Java arm calls `refine`; no end-to-end selection fixture. Planned: PLAN §10 #1–#3. | **PARTIAL** |
 | AC03 | 1 | Indirect dependencies are included. | Existing reverse BFS over `class_refs`. | Harness R3 verifies dynamic-dispatch edges are extracted; no end-to-end transitive-selection fixture. Planned: PLAN §10 #2–#3. | **PARTIAL** |
 | AC04 | 1 | UT and IT use their respective Maven filters. | Existing `-Dtest`/`-Dit.test`; M1 `TestType`; M6 plan-driven runs. | Harness F3 (`FooIT` → `it.csv`); `MavenRunnerAdapterTest` builds both commands; `ExecuteCommandTest` executes UT and IT groups through `WaveExecutor`, and `ReportAggregatorTest.integrationReportsAreReadFromFailsafeDirectory` pins the Failsafe path. `test-affected.yml:519-548` consumes the plan behind `TEST_GRAPH_PLAN` (default off), so Surefire/Failsafe filtering is still never executed live here. | **PARTIAL** |
 | AC05 | 2 | Wave 1 runs while deeper analysis continues. | M2. | `SpeculativeScheduler` accepts late waves while a group runs (`lateWaveSubmittedWhileRunningExecutesAfterItWithoutCancellingIt`); `WaveExecutor` keeps per-identity verdicts of one group (`keepsPerIdentityVerdictsOfOneGroup`); `WaveExecutorParallelTest.poolDispatchRunsUnrelatedGroupsConcurrently`. No asynchronous analysis orchestration, and the plan consumer feeds all waves at once. | **PARTIAL** (M2 code only) |
 | AC06 | 2 | Monotonic selection; Phase 1: fallback may only widen. | M2; PLAN §10 #19. | `CandidateMergerTest` (monotonic merge); `fallbackAfterWaveOneWidensWithoutRerunningCompletedTests`, `failureIsPreservedWhenLaterWaveResubmitsTheIdentity`, `duplicateVerdictsKeepTheHighestPrecedenceSoAFailureIsNeverLost`; `ExecuteCommandTest.allGroupsExecuteBeforeExitingWhenOneFails` covers the plan path. The Phase-1 widening rule is tested only at unit level. | **PARTIAL** (M2 code only) |
 | AC07 | 1 | Invalid/incomplete analysis triggers conservative execution. | Existing blast/`force_full`/module fallback; M1 plan validation; M6. | Harness S5, S10, R0, S9; invalid plans are rejected by `ExecuteCommand`/`PlanValidatorTest`; plan-level fallback is not implemented. | **PARTIAL** |
-| AC08 | 2 | Conflicting IT resources are protected by scheduling. | M4; concurrency tests in PLAN §10. | M4 primitives: `ResourceLockManagerTest.acquireIsExclusiveAcrossThreads`, `oppositeRequestOrdersDoNotDeadlock`, `holdAndWaitInversionFailsFastAndReleasesPartialAcquisitions`; `WorkerPoolTest.unitAndIntegrationCapacityAreIndependent`; `WaveExecutorParallelTest.groupsSharingAnExclusiveResourceAreSerialized`, `aFailedGroupReleasesItsResourcesForTheNextGroup`, `aWaveNeedingAZeroCapacityTypeIsRejectedBeforeAnyGroupRuns` and `aMixedWaveRunsUnitAndIntegrationGroupsOnTheirOwnCapacities`. There is no production `ResourceResolver`, the plan consumer injects no locks, and there is no IT collision validation suite. | **PARTIAL** (M4 integrated in `WaveExecutor`, not in the pipeline) |
+| AC08 | 2 | Conflicting IT resources are protected by scheduling. | M4; concurrency tests in PLAN §10. | M4 primitives plus the production `DSpaceIntegrationResourceResolver`: `ResourceLockManagerTest` (exclusive across threads, no deadlock, inversion fails fast), `WorkerPoolTest.unitAndIntegrationCapacityAreIndependent`, `WaveExecutorParallelTest` (shared resource serialized, failed group releases, zero capacity rejected up front, mixed wave), `WaveExecutorResourceIsolationTest` (shared-resource groups never overlap, disjoint groups do), `DSpaceIntegrationResourceResolverTest`, `IntegrationResourceCollisionTest` (4 IT groups, zero overlap, distinct target dirs), and `ExecuteCommandTest` (workers serialize IT and parallelize UT, split rejected before execution, parallel vs sequential reproducibility). | **COVERED in-tree** (no live parallel CI run) |
 | AC09 | 1 | Every execution exposes selected/skipped tests, reasons, durations. | M5 (reports), M6 (metrics publication). | `MetricsReport`/`MetricsCollector` carry selected/skipped/executed counts and durations; `ExecuteCommand` writes `execution-metrics.json` and the workflow uploads it behind the flag; `MavenTestRunner` records the Maven-process duration per group (`MavenTestRunnerTest`). No live run, and durations are not per test. | **PARTIAL** |
 | AC10 | 1 | Support comparison against a complete test-suite execution. | M5 shadow mode. | `ShadowComparison.compare` + `ReplayHarness` + `ShadowReportCommand` (`ShadowReportCommandTest`) wired into `shadow-validation.yml`, which runs the full reference suite and publishes the report; the workflow has never run and no corpus is measured. | **PARTIAL** |
 | AC11 | 1 | Plan deterministic, schema-valid, `(module, FQCN)` identity (user-authored; beyond the AC01–AC10 brief). | M1. | 525 JUnit tests green (2026-12-14): `ExecutionPlanModelTest`, `ExecutionPlanTest`, `MavenRunnerAdapterTest`, `PlanSerializerTest`, `PlanValidatorTest`, `ExecutionPlanBuilderTest`, `PlanCommandTest`, `TestIdentityTest`. | **COVERED** |
@@ -158,13 +158,13 @@ from the other docs; PLAN tasks are cited by `PLAN.md` line number. A DONE row
 
 | SPEC ID | PLAN task / milestone | Status | What is missing |
 | --- | --- | --- | --- |
-| §2-F2 | M1 L105, M6 | **PARTIAL** | No Maven module dependency analysis (only sibling `pom.xml` discovery for package prefixes); module identity is not carried by TestGraph. |
+| §2-F2 | M1 L105, M6 | **PARTIAL** | No Maven module dependency analysis (only sibling `pom.xml` discovery for package prefixes); module identity is now carried by TestGraph (index `test_modules` + `--with-module`). |
 | §2-F5 | M2 L179-L182 | **PARTIAL** | Speculative scheduler exists with risk-enrichment wave ordering; fast/deep selection and asynchronous analysis orchestration are still missing, and the plan path is flag-gated. |
-| §2-F6 | M4 L295-L304, M6 | **PARTIAL** | Worker pool, module groups and resource primitives are integrated in the `WaveExecutor` pool overloads; the plan consumer uses sequential dispatch, there is no production resource resolver and no IT collision validation. |
+| §2-F6 | M4 L295-L304, M6 | **PARTIAL** | Worker pool, module groups and resource primitives are integrated in the `WaveExecutor` pool overloads and in `ExecuteCommand --workers`; the production resolver and the IT collision suite exist. No live parallel CI run. |
 | §2-F7 | M3, M2 L181 | **PARTIAL** | History/risk/priority now rank speculative waves (`RiskEnrichmentStage`, `PriorityCalculator`), but `test-affected.yml` does not pass `--history`. |
 | §2-F9 | M5 L339-L344 | **PARTIAL** | No measurement in CI and no savings metric. |
 | §2-NF1 | M6 L406-L407 | **PARTIAL** | AC01 probe passes locally; no live flag-off CI run. |
-| §2-NF5 | M6 | **PARTIAL** | Execution is still legacy; no reproducibility check. |
+| §2-NF5 | M6 | **PARTIAL** | Reproducibility is proven in-process (parallel vs sequential byte-identical results/metrics); no live parallel run. |
 | §2-NF7 | M5, M6 L416 | **PARTIAL** | No selection reasons, durations or metrics published; only the plan and affected-list artifacts exist. |
 | §3-P1 | M1, M5, M6 | **PARTIAL** | Plan-driven execution and shadow validation of Phase 1 are absent. |
 | §3-GATE | M0 L68-L72, M5 | **MISSING** | No M0 measurements, shadow results or savings target. |
@@ -175,9 +175,9 @@ from the other docs; PLAN tasks are cited by `PLAN.md` line number. A DONE row
 | SPEC ID | PLAN task / milestone | Status | What is missing |
 | --- | --- | --- | --- |
 | §4.1-MD | M1 | **MISSING** | No Maven module dependency model or edges in TestGraph. |
-| §4.2-TM | M1 L105 | **PARTIAL** | Module is not in the index or TestGraph output; the plan step re-derives it with `find`. |
+| §4.2-TM | M1 L105 | **COVERED in-tree** | `test_modules(test, module)` in the format-1 index (additive, optional), module-tagged `impacted`/`refine --with-module` output, `PlanCommand --selection-graph`, sidecar fallback for moduleless rows. The workflow is not yet wired to it. |
 | §4.2-HIST | M3 | **PARTIAL** | History repository ranks waves; retention applied by `ExecuteCommand --retention`; survival across the weekly index rebuild is not wired. |
-| §4.2-RES | M4 | **PARTIAL** | Resource descriptors/locks integrated in `WaveExecutor` (optional overloads); no production resolver. |
+| §4.2-RES | M4 | **COVERED in-tree** | Resource descriptors/locks integrated in `WaveExecutor` and `ExecuteCommand` with the production `DSpaceIntegrationResourceResolver`; a live parallel CI run is missing. |
 | §4.4-EXEC | M2 L187-L188, M6 L408 | **PARTIAL** | `MavenRunnerAdapter`/`MavenTestRunner`/`WaveExecutor` are executed by `ExecuteCommand` behind `TEST_GRAPH_PLAN`; no live run yet. |
 | §4.4-MONO | M2 | **PARTIAL** | `CandidateMerger` tested and used by the scheduler; no CI integration (Phase 2). |
 | §4.5-REP | M5, M6 L416 | **PARTIAL** | `ExecuteCommand` publishes results/metrics JSON behind the flag and `ShadowReportCommand` publishes the shadow report; no live or corpus run. |
@@ -197,12 +197,12 @@ from the other docs; PLAN tasks are cited by `PLAN.md` line number. A DONE row
 
 | SPEC ID | PLAN task / milestone | Status | What is missing |
 | --- | --- | --- | --- |
-| §9-WORKERS | M4 L295 | **PARTIAL** | `WorkerPool` is integrated in the `WaveExecutor` pool overloads; `ExecuteCommand` uses sequential dispatch and the legacy gate uses none. |
-| §9-UTIT | M4 L297 | **PARTIAL** | `ModuleExecutionGroup` is dispatched through the pool with independent UT/IT capacities in the `WaveExecutor` pool overloads. |
-| §9-MAXCONC | M4 L295 | **PARTIAL** | Capacity config is used and validated up front by `WaveExecutor`, but not configured in the gate (no pool overload is used by `ExecuteCommand`). |
-| §9-RES | M4 L298-L300 | **PARTIAL** | Locks are integrated in `WaveExecutor` overloads; shared IT resources are not identified and the plan consumer injects no resolver. |
+| §9-WORKERS | M4 L295 | **PARTIAL** | `WorkerPool` is integrated in the `WaveExecutor` pool overloads and `ExecuteCommand --workers`; the legacy gate uses none. |
+| §9-UTIT | M4 L297 | **PARTIAL** | `ModuleExecutionGroup` is dispatched through the pool with independent UT/IT capacities in the `WaveExecutor` pool overloads and `ExecuteCommand --workers/--it-workers`. |
+| §9-MAXCONC | M4 L295 | **PARTIAL** | Capacity config is used and validated up front by `WaveExecutor` and `ExecuteCommand.validateWorkerSplit`; the gate does not configure a pool yet. |
+| §9-RES | M4 L298-L300 | **COVERED in-tree** | Locks integrated in `WaveExecutor` and `ExecuteCommand`; shared IT resources are modelled by `DSpaceIntegrationResourceResolver`; the collision suite passes in-process. |
 | §9-AGG | M4 L301-L302 | **PARTIAL** | `ReportAggregator` aggregates Surefire and Failsafe reports through the shared `TestReportLocator` and is unit-tested; no live parallel run aggregates CI reports. |
-| §9-ISO | M4 L304 | **PARTIAL** | No `-T` usage and no reproducibility check under parallel Maven. |
+| §9-ISO | M4 L304 | **PARTIAL** | No `-T` usage (documented why in `MavenTestRunner`); reproducibility is proven in-process (parallel vs sequential byte-identical), not in a live parallel CI run. |
 | §10-PR3 | M6 L406 | **PARTIAL** | Plan is off by default. |
 | §10-PR4 | M6 L408 | **PARTIAL** | The plan artifact is read and executed when `TEST_GRAPH_PLAN` is on; never enabled live. |
 | §10-PR5 | M6 L416 | **PARTIAL** | Metrics JSON is uploaded behind the flag; no live artifact. |
@@ -215,7 +215,7 @@ from the other docs; PLAN tasks are cited by `PLAN.md` line number. A DONE row
 | §11-GT | M5 L344 | **PARTIAL** | Ground-truth classification is implemented in `ReplayHarness`; never runs on real data. |
 | §11-MDEF | M5 L343 | **PARTIAL** | Selection ratio is not gated anywhere. |
 | §11-STAT | M5 L344 | **PARTIAL** | Clopper-Pearson bound is computed and unit-tested; never published from a corpus. |
-| §11-CORPUS | M5 L346 | **PARTIAL** | Protocol, manifest schema and replay harness exist; no manifest file and no replay executed. |
+| §11-CORPUS | M5 L346 | **PARTIAL** | Protocol, manifest schema, replay harness and a registered `corpus-manifest.json` (410 entries, protocol DEVIATION labelled) exist; no replay over it has been executed. |
 | §11-COST | M5 L348 | **PARTIAL** | Sample rate, 20/month cap and 360-min timeout are configured in `shadow-validation.yml` and probed locally; no live run. |
 | §11-GATE | M5 | **PARTIAL** | No measurement or enforcement. |
 
@@ -244,9 +244,9 @@ from the other docs; PLAN tasks are cited by `PLAN.md` line number. A DONE row
 | Milestone | SPEC items it owns | Delivered in tree | Still missing |
 | --- | --- | --- | --- |
 | M0 | §3-GATE, §13-QG6 | Baseline inspection (§1-§8), harness green. | L68-L72: CI timings, analysis-vs-bootstrap, recall baseline, packaging decision, savings target; M1-M6 started before the gate closed. |
-| M1 | §4.1-MD, §4.2-TM, §4.6-1, §7-*, §4.3, §4.4-DET, AC11 | Plan model/serialization/validation, `PlanCommand`. | L104-L105: packaging decision, direct TestGraph identity. |
+| M1 | §4.1-MD, §4.2-TM, §4.6-1, §7-*, §4.3, §4.4-DET, AC11 | Plan model/serialization/validation, `PlanCommand`, module identity in the index and `--selection-graph`. | L104: packaging decision; workflow wiring of the new selection path. |
 | M2 | §2-F5, §4.4-EXEC/MONO, AC05, AC06, §13.1-FAIL (scheduler half) | Scheduler, wave executor (pool overloads), merger, Maven runner; consumed by `ExecuteCommand`. | L179-L182: fast/deep selection, asynchronous orchestration. |
 | M3 | §2-F7, §4.2-HIST, §5.2, §5.3, §7-HIST, §7-ENT | History store, flaky analysis, risk/priority, `RiskEnrichmentStage`, retention. | CI enablement (`--history`), criticality source, survival across the weekly rebuild. |
-| M4 | §2-F6, §9-WORKERS/UTIT/MAXCONC/RES/AGG/ISO, AC08 | Worker pool, module groups, resource descriptors/locks/resolver, `ReportAggregator`. | L298 shared IT resources, L304 reproducibility, DoD L329 IT collision validation. |
+| M4 | §2-F6, §9-WORKERS/UTIT/MAXCONC/RES/AGG/ISO, AC08 | Worker pool, module groups, resource descriptors/locks, production resolver, `ReportAggregator`, collision and reproducibility suites. | A live parallel CI run and `-T` (L304 live side); DoD L329 is proven in-process only. |
 | M5 | §2-F9, §4.5-REP, §11-*, AC09, AC10, §13-QG4/5/7 | Metrics, statistics, shadow comparison, corpus schema, protocol, `ReplayHarness`, `ShadowReportCommand`, shadow workflow. | Corpus execution and measured bound, DoD L382. |
-| M6 | §4.6-2, §10-PR3/4/5/6, §13.1-*, AC04, AC07, §2-NF1/NF7 | Flagged plan generation + consumer + results/metrics artifacts; merge-patch publication decoupling. | L409-L410, L415, L418; live enablement and verification. |
+| M6 | §4.6-2, §10-PR3/4/5/6, §13.1-*, AC04, AC07, §2-NF1/NF7 | Flagged plan generation + consumer + results/metrics artifacts; merge-patch publication decoupling; step timeouts, concurrency, cancellation/retry test, persisted history. | L409 artifact source/branch provenance, L415 merge-patch pickup (MF-11); live enablement and verification. |

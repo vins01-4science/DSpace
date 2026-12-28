@@ -88,11 +88,29 @@ All commands run via `bash tools/test-graph/run.sh <cmd> [options]`.
 | --- | --- | --- |
 | `static`   | build class dependency graph | `--module <dir> [--out edges.tsv]` |
 | `config`   | extract property/config/bean refs | `--module <dir> [--out dir] [--root <repo>]` |
-| `build`    | per-test coverage → partial index | `--module <dir> [--per-test dir] [--classes <dir>[:<dir>…]] [--db file]` |
-| `refine`   | method-level refinement via git diff | `--db <file> (--diff <file\|-> \| --base <ref> [--head <ref>]) [--classes <dir>]` |
-| `impacted` | query what tests a change hits | `--db <file> (--file \| --property \| --configfile \| --bean \| --beanfile) <value>` |
+| `build`    | per-test coverage → partial index | `--module <dir> [--module-name <name>] [--per-test dir] [--classes <dir>[:<dir>…]] [--db file]` |
+| `refine`   | method-level refinement via git diff | `--db <file> (--diff <file\|-> \| --base <ref> [--head <ref>]) [--classes <dir>] [--with-module]` |
+| `impacted` | query what tests a change hits | `--db <file> (--file \| --property \| --configfile \| --bean \| --beanfile) <value> [--with-module] [--csv]` |
 | `aggregate`| merge partial indexes → root | `--out <file> --db <m1> [--db2 <m2> ...]` |
 | `validate` | sanity-check an index | `--module <dir> [--per-test dir] [--db file]` |
+
+`--module-name` pins the module identity recorded in `test_modules` (it
+defaults to the module path relative to the repository root). `--with-module`
+tags each selected test with its module, and `--csv` keeps the machine-readable
+shape `PlanCommand` consumes:
+
+```bash
+bash tools/test-graph/run.sh impacted --db target/test-graph/root-index.sqlite \
+  --file dspace-api/src/main/java/org/dspace/content/ItemServiceImpl.java \
+  --with-module --csv > target/test-graph/selection.csv
+java -cp tools/test-graph/target/classes org.dspace.testgraph.scheduler.PlanCommand \
+  --selection-graph target/test-graph/selection.csv --repo-root . --out target/test-graph/plan/execution-plan.json
+```
+
+The plan consumer (`ExecuteCommand`) also accepts `--workers/--it-workers`
+(pool dispatch with resource locks; unit capacity is `--workers` minus
+`--it-workers`) and `--history/--retention` (a SQLite history store it ranks
+by and updates).
 
 `impacted` examples:
 
@@ -131,7 +149,11 @@ near-identical line sets, so the deltas collapse and deflate compresses them
 
 Other tables (unchanged from the static/config phases): `class_refs(from_c,
 to_c, kind)`, `property_refs`, `bean_refs`, `config_keys`, `bean_decls`,
-`property_impact(key, test)`, `config_consumers`.
+`property_impact(key, test)`, `config_consumers`. Format v1 optionally adds
+`test_modules(test, module)` (test class → owning Maven module): it is
+additive, old readers ignore it and new readers degrade when it is absent, so
+`PRAGMA user_version` stays 1 and the strict exit-code-3 contract is unchanged.
+It is part of `content_hash`.
 
 `impact` (class→tests) is **not stored** — it is derived at query time by a
 reverse closure over `class_refs` (step 5 above). Dropping it is the main size

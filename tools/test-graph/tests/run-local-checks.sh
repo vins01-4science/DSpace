@@ -541,7 +541,8 @@ ac01() {
   expect_line() { # $1=label $2=exact line $3=output
     printf '%s\n' "$3" | grep -qxF -- "$2" || { echo "  AC01 $1: missing exact line '$2'"; ok=0; }
   }
-  FULL_REACTOR='MVN -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false'
+  RETRIES='-Dsurefire.rerunFailingTestsCount=2 -Dfailsafe.rerunFailingTestsCount=2'
+  FULL_REACTOR="MVN -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false $RETRIES"
 
   # 1) no baseline -> full suite.
   out="$(arm false false "" "" "dspace-api/pom.xml" 2>&1)"; rc=$?
@@ -563,21 +564,21 @@ ac01() {
   out="$(arm true false "FooTest" "FooIT" "dspace-api/src/main/java/X.java" 2>&1)"
   expect "ut+it" "Running UT FooTest + IT FooIT" "$out"
   expect_line "ut+it" \
-    'MVN -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false -Dtest=FooTest -DskipIntegrationTests=false -Dit.test=FooIT' \
+    "MVN -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false -Dtest=FooTest -DskipIntegrationTests=false -Dit.test=FooIT $RETRIES" \
     "$out"
 
   # 5) UT only.
   out="$(arm true false "FooTest" "" "dspace-api/src/main/java/X.java" 2>&1)"
   expect "ut" "Running UT FooTest" "$out"
   expect_line "ut" \
-    'MVN -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false -Dtest=FooTest -DskipIntegrationTests=true' \
+    "MVN -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false -Dtest=FooTest -DskipIntegrationTests=true $RETRIES" \
     "$out"
 
   # 6) IT only.
   out="$(arm true false "" "FooIT" "dspace-api/src/main/java/X.java" 2>&1)"
   expect "it" "Running IT FooIT" "$out"
   expect_line "it" \
-    'MVN -B -V install -P-assembly -DskipIntegrationTests=false -DfailIfNoTests=false -Dit.test=FooIT -DskipUnitTests=true' \
+    "MVN -B -V install -P-assembly -DskipIntegrationTests=false -DfailIfNoTests=false -Dit.test=FooIT -DskipUnitTests=true $RETRIES" \
     "$out"
 
   # 7) docs only -> green exit, no Maven run.
@@ -601,7 +602,7 @@ ac01() {
     'MVN -B -V install -P-assembly -DskipUnitTests=true -DskipIntegrationTests=true -DfailIfNoTests=false' \
     "$out"
   expect_line "module" \
-    'MVN -B -V install -P-assembly -pl dspace-api -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false' \
+    "MVN -B -V install -P-assembly -pl dspace-api -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false $RETRIES" \
     "$out"
 
   # 10) affected.sh output contract: ut.csv/it.csv/ut-fqcn.csv/it-fqcn.csv.
@@ -651,15 +652,16 @@ STUB
   done
 
   # 11) flag default and gating (also validates the workflow YAML parses).
-  # Exactly FOUR steps may reference the flag: the plan producer and its upload
-  # plus the plan executor and its upload. A legacy step gated on
-  # TEST_GRAPH_PLAN would change which tests run. The executor is the only
-  # flagged step that runs tests and the only one that is a real gate: its
-  # exact `if` is the plain flag guard (no success()/always()/failure()
-  # composition) and it has no continue-on-error, so a legacy failure skips it
-  # instead of being masked. continue-on-error is a whitelist: only the pure
-  # upload steps may carry it - the legacy test step and the plan producer
-  # (whose artifact the gated executor consumes) must never be shadow steps.
+  # Exactly SIX steps may reference the flag: the plan producer and its upload,
+  # the history download and upload, and the plan executor and its upload. A
+  # legacy step gated on TEST_GRAPH_PLAN would change which tests run. The
+  # executor is the only flagged step that runs tests and the only one that is
+  # a real gate: its exact `if` is the plain flag guard (no
+  # success()/always()/failure() composition) and it has no continue-on-error,
+  # so a legacy failure skips it instead of being masked. continue-on-error is
+  # a whitelist: only the pure artifact upload/download steps may carry it -
+  # the legacy test step and the plan producer (whose artifact the gated
+  # executor consumes) must never be shadow steps.
   if command -v python3 >/dev/null 2>&1; then
     python3 - "$AFFECTED_YML" <<'PY' || { echo "  AC01 flag gating wrong"; ok=0; }
 import sys, yaml
@@ -672,19 +674,22 @@ names = [s.get('name') for s in steps]
 def dump(step):
     return yaml.safe_dump(step, sort_keys=True)
 flagged = [s for s in steps if 'TEST_GRAPH_PLAN' in dump(s)]
-assert len(flagged) == 4, \
-    f'expected exactly 4 steps referencing TEST_GRAPH_PLAN, found {[s.get("name") for s in flagged]}'
+assert len(flagged) == 6, \
+    f'expected exactly 6 steps referencing TEST_GRAPH_PLAN, found {[s.get("name") for s in flagged]}'
 assert {s['name'] for s in flagged} == {
     'Generate execution plan', 'Upload execution plan',
-    'Execute execution plan', 'Upload execution results'}, \
+    'Download test history', 'Execute execution plan',
+    'Upload execution results', 'Upload test history'}, \
     [s['name'] for s in flagged]
 def step(name):
     return next(s for s in steps if s.get('name') == name)
 producer = step('Generate execution plan')
 upload_plan = step('Upload execution plan')
+download_history = step('Download test history')
 legacy = step('Run affected tests')
 executor = step('Execute execution plan')
 upload_results = step('Upload execution results')
+upload_history = step('Upload test history')
 # Every flagged step is opt-in: the flag must guard each one.
 for s in flagged:
     assert "env.TEST_GRAPH_PLAN == 'true'" in (s.get('if') or ''), \
@@ -696,8 +701,9 @@ for s in flagged:
 assert (executor.get('if') or '').strip() == "env.TEST_GRAPH_PLAN == 'true'", \
     f'executor must be exactly flag-gated: {executor.get("if")!r}'
 assert executor.get('continue-on-error') is None, 'executor must be able to fail the gate'
-# continue-on-error whitelist: only the pure upload steps may be shadow.
-shadow = {'Upload execution plan', 'Upload execution results'}
+# continue-on-error whitelist: only the pure artifact steps may be shadow.
+shadow = {'Upload execution plan', 'Upload execution results',
+          'Download test history', 'Upload test history'}
 for s in steps:
     if s.get('name') in shadow:
         assert s.get('continue-on-error') is True, \
@@ -719,24 +725,37 @@ assert '--plan' in run and 'execution-plan.json' in run, 'executor must consume 
 assert '--universe' in run, 'executor must pass the universe explicitly'
 for s in flagged:
     if 'always()' in (s.get('if') or ''):
-        assert s['name'] == 'Upload execution results', f'unexpected always(): {s["name"]}'
+        assert s['name'] in ('Upload execution results', 'Upload test history'), \
+            f'unexpected always(): {s["name"]}'
 # The producer writes the artifact the executor reads, and the results upload
 # publishes both outputs.
 assert 'execution-plan.json' in dump(producer)
 assert 'execution-plan.json' in str((upload_plan.get('with') or {}).get('path', ''))
 paths = str((upload_results.get('with') or {}).get('path', ''))
 assert 'execution-results.json' in paths and 'execution-metrics.json' in paths
+# History is an optimization: downloaded before the executor, uploaded after
+# it, passed as a file path with retention (never as the plan selection), and
+# the uploaded directory is the one the consumer writes.
+assert names.index('Download test history') < names.index('Execute execution plan')
+assert names.index('Execute execution plan') < names.index('Upload test history')
+assert '--history' in run and '--retention' in run, \
+    'executor must pass the history file and its retention'
+assert 'test-history.db' in run, 'executor must pass the persisted history file'
+assert str((upload_history.get('with') or {}).get('path', '')) == 'target/test-graph/history', \
+    'the uploaded history directory must be the one the consumer writes'
+assert str((download_history.get('with') or {}).get('name', '')) == '', \
+    'download test history must not declare an upload-style name'
 PY
   else
     echo "  AC01 YAML gating probe skipped (python3 absent)"
     grep -qE 'TEST_GRAPH_PLAN: .*vars\.TEST_GRAPH_PLAN.*false' "$AFFECTED_YML" \
       || { echo "  AC01 flag default missing"; ok=0; }
-    [ "$(grep -cF "if: env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML")" -eq 3 ] \
-      || { echo "  AC01 plan steps are not exactly the three plain flag-gated ones"; ok=0; }
-    grep -qF "if: always() && env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML" \
-      || { echo "  AC01 results upload is not always-uploaded when flagged"; ok=0; }
-    [ "$(grep -cF 'continue-on-error: true' "$AFFECTED_YML")" -eq 2 ] \
-      || { echo "  AC01 only the upload steps are continue-on-error"; ok=0; }
+    [ "$(grep -cF "if: env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML")" -eq 4 ] \
+      || { echo "  AC01 plan steps are not exactly the four plain flag-gated ones"; ok=0; }
+    [ "$(grep -cF "if: always() && env.TEST_GRAPH_PLAN == 'true'" "$AFFECTED_YML")" -eq 2 ] \
+      || { echo "  AC01 results/history uploads are not always-uploaded when flagged"; ok=0; }
+    [ "$(grep -cF 'continue-on-error: true' "$AFFECTED_YML")" -eq 4 ] \
+      || { echo "  AC01 only the artifact steps are continue-on-error"; ok=0; }
     grep -qF 'org.dspace.testgraph.scheduler.ExecuteCommand' "$AFFECTED_YML" \
       || { echo "  AC01 plan executor does not invoke ExecuteCommand"; ok=0; }
     grep -qF -- '--plan "$PLAN_DIR/execution-plan.json"' "$AFFECTED_YML" \
@@ -752,6 +771,72 @@ PY
 
   if [ "$ok" -eq 1 ]; then pass "AC01 flag-off legacy arms and affected.sh contract unchanged"
   else fail "AC01 compatibility"; fi
+}
+
+# ---------------------------------------------------------------------------
+# TOOLMOD - selected tools/test-graph tests run with the standalone pom
+# tools/test-graph is not a module of the root DSpace reactor, so its selected
+# tests must be executed via `-f tools/test-graph/pom.xml` for S4 to find the
+# reports. Extracts the workflow block and pins mixed sidecars, DSpace-only
+# sidecars, and absent sidecars.
+# ---------------------------------------------------------------------------
+extract_toolmod_body() {
+  awk '
+    /# >>> TOOLMOD: standalone tooling tests/ { f=1; next }
+    /# <<< TOOLMOD: standalone tooling tests/ { exit }
+    f { print }
+  ' "$AFFECTED_YML"
+}
+toolmod() {
+  local ok=1 body d out rc
+  body="$(extract_toolmod_body)"
+  if [ -z "$body" ]; then fail "TOOLMOD could not extract block"; return; fi
+  printf '%s\n' "$body" | bash -n || { echo "  TOOLMOD block is not valid bash"; ok=0; }
+
+  d="$(newtmp)"
+  mkdir -p "$d/target/test-graph/affected"
+  local retries='-Dsurefire.rerunFailingTestsCount=2 -Dfailsafe.rerunFailingTestsCount=2'
+  run_block() {
+    ( cd "$d" || exit 1
+      mvn() { printf 'MVN %s\n' "$*"; }
+      FLAKY_RETRIES="$retries"
+      eval "$body" )
+  }
+
+  # Mixed UT/IT sidecars: keep only org.dspace.testgraph.*, sorted and unique.
+  printf 'org.dspace.addition.AdditionTest,org.dspace.testgraph.ZTest,org.dspace.testgraph.ATest' \
+    > "$d/target/test-graph/affected/ut-fqcn.csv"
+  printf 'org.dspace.testgraph.ZTest,org.dspace.testgraph.ITTest\n' \
+    > "$d/target/test-graph/affected/it-fqcn.csv"
+  out="$(run_block 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qxF \
+     "MVN -B -V -f tools/test-graph/pom.xml test -Dtest=org.dspace.testgraph.ATest,org.dspace.testgraph.ITTest,org.dspace.testgraph.ZTest $retries"; then
+    :
+  else
+    echo "  TOOLMOD mixed sidecars wrong (rc=$rc): $out"; ok=0
+  fi
+
+  # DSpace-only selection: no standalone tooling Maven run.
+  printf 'org.dspace.addition.AdditionTest\n' > "$d/target/test-graph/affected/ut-fqcn.csv"
+  : > "$d/target/test-graph/affected/it-fqcn.csv"
+  out="$(run_block 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q '^MVN'; then
+    :
+  else
+    echo "  TOOLMOD DSpace-only should not invoke tooling mvn (rc=$rc): $out"; ok=0
+  fi
+
+  # Missing sidecars: skip cleanly without invoking Maven.
+  rm -rf "$d/target"
+  out="$(run_block 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q '^MVN'; then
+    :
+  else
+    echo "  TOOLMOD missing sidecars wrong (rc=$rc): $out"; ok=0
+  fi
+
+  if [ "$ok" -eq 1 ]; then pass "TOOLMOD standalone tools/test-graph tests are executed for S4"
+  else fail "TOOLMOD standalone tooling tests"; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -929,7 +1014,7 @@ STUB
       || { echo "  SQL consumer: force_full did not select the full-reactor arm"; ok=0; }
     printf '%s\n' "$out" | grep -qF 'migration.sql' \
       || { echo "  SQL consumer: the SQL marker reason was not printed"; ok=0; }
-    printf '%s\n' "$out" | grep -qxF 'MVN -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false' \
+    printf '%s\n' "$out" | grep -qxF 'MVN -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false -Dsurefire.rerunFailingTestsCount=2 -Dfailsafe.rerunFailingTestsCount=2' \
       || { echo "  SQL consumer: full-reactor Maven line missing"; ok=0; }
   fi
 
@@ -1328,6 +1413,7 @@ s4
 s10
 s9
 ac01
+toolmod
 sqlforce
 ac02
 m6prov
@@ -2428,6 +2514,41 @@ else
   else
     fail "spring annotation impact probes"
   fi
+fi
+
+# Module identity probes (SPEC §4.2-TM / M1 L105). Same runtime as the index
+# probes; exit 77 means a fixture was skipped, so it is reported as a skip and
+# never as a green PASS.
+if ! command -v sqlite3 >/dev/null 2>&1 || ! tg_runtime_ok; then
+  echo "SKIP: module identity probes (sqlite3 or test-graph runtime unavailable)"
+  SKIPPED=1
+else
+  bash "$TG/tests/run-module-identity-checks.sh"
+  mod_rc=$?
+  if [ "$mod_rc" -eq 0 ]; then
+    pass "module identity probes"
+  elif [ "$mod_rc" -eq 77 ]; then
+    echo "SKIP: module identity probes (a fixture tool is unavailable)"
+    SKIPPED=1
+  else
+    fail "module identity probes"
+  fi
+fi
+
+# Plan-path CI wiring (M6 L417/L418, MF-19 history persistence): static checks
+# over test-affected.yml.
+if bash "$TG/tests/run-plan-ci-checks.sh"; then
+  pass "plan path CI wiring"
+else
+  fail "plan path CI wiring"
+fi
+
+# Shadow validation workflow contract (MF-20): static checks over
+# shadow-validation.yml.
+if bash "$TG/tests/run-shadow-workflow-checks.sh"; then
+  pass "shadow validation workflow contract"
+else
+  fail "shadow validation workflow contract"
 fi
 
 if [ "$FAIL" -eq 0 ]; then

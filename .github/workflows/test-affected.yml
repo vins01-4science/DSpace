@@ -34,6 +34,17 @@ permissions:
   contents: read   # checkout + read PR metadata
   actions: read    # download the impact-index artifact from another workflow run
 
+# One plan consumer per pull request: a new push supersedes the pending run
+# instead of two executions racing on the same test-history artifact.
+# cancel-in-progress stays false on purpose: always() uploads do run on
+# cancellation, but they would publish whatever the killed run left behind
+# (a half-written results pair, an open history store), while the newest
+# queued run supersedes the old one anyway. GitHub keeps at most one running
+# and one pending run per group, so the pending one is always the newest.
+concurrency:
+  group: test-affected-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 jobs:
   affected-tests:
     runs-on: ubuntu-latest
@@ -64,6 +75,20 @@ jobs:
           java-version: 21
           distribution: 'temurin'
           cache: 'maven'
+
+      # Restore-only: PRs borrow the newest weekly `impact-index` assemble
+      # cache. They never save, so a PR cannot poison main's cache.
+      - name: Restore Maven build cache (compile/package only)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.m2/build-cache
+          key: maven-build-cache-${{ runner.os }}-assemble-${{ github.run_id }}
+          restore-keys: |
+            maven-build-cache-${{ runner.os }}-assemble-
+          fail-on-cache-miss: false
+
+      - name: Enable Maven build cache (compile-restore only; tests always run)
+        run: bash tools/ci/enable-build-cache.sh
 
       # ---- 1. download the baseline index from the targeted base branch ----
       # The baseline is published by both impact-index.yml (weekly full rebuild)
@@ -283,6 +308,11 @@ jobs:
       # and the upload step).
       - name: Generate execution plan
         if: env.TEST_GRAPH_PLAN == 'true'
+        # Bounds the plan build (Maven package + classpath) and PlanCommand: a
+        # hung Maven must not eat the 360-minute job budget. The plan-path caps
+        # sum to 175 minutes (15 + 150 + 5 + 5), leaving the rest to the legacy
+        # run and the always() uploads.
+        timeout-minutes: 15
         env:
           DB: ${{ steps.baseline.outputs.db }}
           BASELINE_FOUND: ${{ steps.affected.outputs.baseline_found }}
@@ -467,16 +497,20 @@ jobs:
           # run. It must never read the M6 plan flag or the plan artifact - the
           # plan is generated in a separate, flag-gated step (rollback = flag
           # off). The local harness extracts this block and exercises every arm.
+          #
+          # Retry known flaky tests twice, matching build.yml's Unit/IT jobs.
+          # Surefire/Failsafe report them as flakes and fail only if all retries fail.
+          FLAKY_RETRIES="-Dsurefire.rerunFailingTestsCount=2 -Dfailsafe.rerunFailingTestsCount=2"
           if [ "$BASELINE_FOUND" = "false" ]; then
             # No baseline impact-index yet — we cannot compute what is affected,
             # so the honest gate is the FULL suite (the pre-impact-testing build).
             echo "No baseline impact-index found -> running the FULL suite (whole reactor, UT + IT)."
             mvn -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false \
-              -DfailIfNoTests=false
+              -DfailIfNoTests=false $FLAKY_RETRIES
           elif printf '%s\n' "$CHANGED" | grep -qE "$BLAST_RE"; then
             echo "High-blast-radius change (pom/config/tools/workflows/src/Dockerfile) -> running the FULL reactor suite (UT + IT)."
             mvn -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false \
-              -DfailIfNoTests=false
+              -DfailIfNoTests=false $FLAKY_RETRIES
           elif [ "$FORCE_FULL" = "true" ]; then
             # force_full marker: a changed class touches reflection
             # (Class.forName / loadClass / ServiceLoader), a SQL migration
@@ -485,19 +519,19 @@ jobs:
             echo "force_full marker -> running the FULL reactor suite (UT + IT)."
             cat target/test-graph/affected/force_full 2>/dev/null || true
             mvn -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false \
-              -DfailIfNoTests=false
+              -DfailIfNoTests=false $FLAKY_RETRIES
           elif [ -n "$UT_CSV" ] && [ -n "$IT_CSV" ]; then
             echo "Running UT $UT_CSV + IT $IT_CSV"
             mvn -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false \
-              -Dtest="$UT_CSV" -DskipIntegrationTests=false -Dit.test="$IT_CSV"
+              -Dtest="$UT_CSV" -DskipIntegrationTests=false -Dit.test="$IT_CSV" $FLAKY_RETRIES
           elif [ -n "$UT_CSV" ]; then
             echo "Running UT $UT_CSV"
             mvn -B -V install -P-assembly -DskipUnitTests=false -DfailIfNoTests=false \
-              -Dtest="$UT_CSV" -DskipIntegrationTests=true
+              -Dtest="$UT_CSV" -DskipIntegrationTests=true $FLAKY_RETRIES
           elif [ -n "$IT_CSV" ]; then
             echo "Running IT $IT_CSV"
             mvn -B -V install -P-assembly -DskipIntegrationTests=false -DfailIfNoTests=false \
-              -Dit.test="$IT_CSV" -DskipUnitTests=true
+              -Dit.test="$IT_CSV" -DskipUnitTests=true $FLAKY_RETRIES
           else
             # Not blast-radius and the index found nothing:
             #   - docs-only                          -> genuinely nothing to test
@@ -519,16 +553,35 @@ jobs:
               fi
               echo "Unclassified non-doc change with no known module -> running the FULL suite (safe fallback)."
               mvn -B -V install -P-assembly -DskipUnitTests=false -DskipIntegrationTests=false \
-                -DfailIfNoTests=false
+                -DfailIfNoTests=false $FLAKY_RETRIES
             else
               echo "Falling back to full suites (UT + IT) of modules: $MODULES"
               mvn -B -V install -P-assembly -DskipUnitTests=true -DskipIntegrationTests=true \
                 -DfailIfNoTests=false
               mvn -B -V install -P-assembly -pl "$MODULES" \
-                -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false
+                -DskipUnitTests=false -DskipIntegrationTests=false -DfailIfNoTests=false $FLAKY_RETRIES
             fi
           fi
           # <<< AC01: legacy decision body
+
+          # >>> TOOLMOD: standalone tooling tests
+          # tools/test-graph is a standalone Maven project, NOT a module of the
+          # root DSpace reactor. A tools/ change triggers the full-reactor arm
+          # above, but affected.sh still selects tooling test classes; run them
+          # with their own pom so the S4 report guard below sees the reports.
+          TOOL_TESTS=""
+          for sidecar in target/test-graph/affected/ut-fqcn.csv \
+                         target/test-graph/affected/it-fqcn.csv; do
+            [ -f "$sidecar" ] || continue
+            TOOL_TESTS+="$(tr ',' '\n' < "$sidecar" | grep '^org\.dspace\.testgraph\.' || true)"$'\n'
+          done
+          TOOL_TESTS="$(printf '%s' "$TOOL_TESTS" | grep -v '^[[:space:]]*$' | sort -u | paste -sd, - || true)"
+          if [ -n "$TOOL_TESTS" ]; then
+            echo "Running standalone tools/test-graph tests: $TOOL_TESTS"
+            mvn -B -V -f tools/test-graph/pom.xml test -Dtest="$TOOL_TESTS" \
+              $FLAKY_RETRIES
+          fi
+          # <<< TOOLMOD: standalone tooling tests
 
           # >>> S3: zero-report backstop
           # The computed lists can name stale/renamed classes, and
@@ -581,6 +634,56 @@ jobs:
           fi
           # <<< S4: per-named-class report assertion
 
+      # ---- 4b. persisted execution history (M3, MF-19) ----
+      # The history SQLite file travels as the `test-history` artifact of this
+      # same workflow: the newest one is downloaded before the plan consumer and
+      # uploaded again after the run. Absence is normal (first run, expired
+      # artifact, fork without access) and never fails the job: the step is
+      # continue-on-error, a real gh failure is warned about (never disguised as
+      # "no history"), and the consumer bootstraps a fresh store when none
+      # exists. The whole directory is kept because SQLite may leave a
+      # journal/wal sidecar next to the database after a hard cancellation.
+      - name: Download test history
+        if: env.TEST_GRAPH_PLAN == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          # Through env, never inline: a branch name is untrusted shell input.
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -u
+          HISTORY_DIR=target/test-graph/history
+          mkdir -p "$HISTORY_DIR"
+          RUN_ID=""
+          # Newest run of this workflow on the PR head branch that actually
+          # carries a test-history artifact. The conclusion is deliberately not
+          # filtered on: a failed run still uploads its history (always()).
+          if ! CANDIDATES="$(gh run list --repo "$GITHUB_REPOSITORY" \
+                --workflow test-affected.yml --branch "$HEAD_BRANCH" \
+                --limit 10 --json databaseId --jq '.[].databaseId')"; then
+            echo "!! gh run list failed (auth/network?); continuing without test history" >&2
+            CANDIDATES=""
+          fi
+          for id in $CANDIDATES; do
+            if ! NAMES="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
+                  --jq '.artifacts[]?.name')"; then
+              echo "!! cannot list artifacts of run $id; skipping it" >&2
+              continue
+            fi
+            if printf '%s\n' "$NAMES" | grep -qx 'test-history'; then
+              RUN_ID="$id"
+              break
+            fi
+          done
+          if [ -z "$RUN_ID" ]; then
+            echo "No test history artifact found; starting from an empty store"
+          elif ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              -n test-history -D "$HISTORY_DIR"; then
+            echo "!! test history download from run $RUN_ID failed; starting from what is on disk" >&2
+          else
+            echo "Test history restored from run $RUN_ID"
+          fi
+
       # ---- 5. execute the plan (M6 consumer, flag-gated) ----
       # Consumes the execution-plan.json produced above: ExecuteCommand reads and
       # validates the plan, dispatches every wave through WaveExecutor with the
@@ -603,11 +706,19 @@ jobs:
       # code is part of the gate. Rollback: TEST_GRAPH_PLAN='false' skips it.
       - name: Execute execution plan
         if: env.TEST_GRAPH_PLAN == 'true'
+        # Bounds a hung plan execution; the job's 360-minute timeout remains the
+        # overall budget shared with the legacy run above, so the plan caps are
+        # kept small (15 + 150 + 5 + 5 = 175) and leave >180 minutes to the
+        # legacy run and to the always() uploads.
+        timeout-minutes: 150
         env:
           DB: ${{ steps.baseline.outputs.db }}
         run: |
           set -euo pipefail
           PLAN_DIR=target/test-graph/plan
+          HISTORY_DIR=target/test-graph/history
+          HISTORY_FILE="$HISTORY_DIR/test-history.db"
+          mkdir -p "$HISTORY_DIR"
           mvn -B -q -f tools/test-graph/pom.xml -Dmaven.test.skip=true package
           mvn -B -q -f tools/test-graph/pom.xml dependency:build-classpath \
             -Dmdep.includeScope=runtime \
@@ -625,13 +736,21 @@ jobs:
                 exit 1 ;;
             esac
           fi
+          # History is an optimization, never a requirement: the store is
+          # opened (and created on the first run) here, ExecuteCommand records
+          # this run's verdicts into it and retention keeps it bounded - the
+          # last 20 executions per test, nothing older than 30 days. The path is
+          # fixed so the upload step below knows what to publish even when the
+          # store did not exist before this run.
+          HISTORY_ARGS=(--history "$HISTORY_FILE" --retention 20,30)
           java -cp "tools/test-graph/target/classes:$(cat "$PLAN_DIR/classpath.txt")" \
             org.dspace.testgraph.scheduler.ExecuteCommand \
             --plan "$PLAN_DIR/execution-plan.json" \
             --results "$PLAN_DIR/execution-results.json" \
             --metrics "$PLAN_DIR/execution-metrics.json" \
             --repo-root "$PWD" \
-            --universe "$UNIVERSE"
+            --universe "$UNIVERSE" \
+            "${HISTORY_ARGS[@]}"
 
       # always() so the results/metrics of a failed run are still published;
       # this step only uploads files and never runs tests, so it cannot mask
@@ -647,6 +766,22 @@ jobs:
             target/test-graph/plan/execution-metrics.json
           if-no-files-found: warn
           retention-days: 14
+
+      # Persists the history for the next run on this PR branch. always() (and a
+      # known path) so the very first run bootstraps the artifact: there is no
+      # prior file to gate on. Uploaded only behind the plan flag, never a gate
+      # (continue-on-error), and if-no-files-found keeps a flag-off or fully
+      # failed run from turning the upload red.
+      - name: Upload test history
+        if: always() && env.TEST_GRAPH_PLAN == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: test-history
+          path: target/test-graph/history
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Summarize
         if: always()

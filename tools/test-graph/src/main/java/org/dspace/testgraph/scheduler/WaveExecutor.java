@@ -23,9 +23,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * membership, and the runner returns one verdict per selected identity
  * (OPEN-FINDINGS MF-09). A missing verdict for a selected identity is turned
  * into {@link ExecutionState#FAILED}, never into a green result; a runner
- * exception or error marks the whole group FAILED with
+ * exception marks the whole group FAILED with
  * {@link TestExecutionResult#NO_EXIT_CODE} instead of propagating and
- * discarding the other results.</p>
+ * discarding the other results. An {@link Error} (a VM error such as
+ * {@link OutOfMemoryError} or {@link StackOverflowError}) is never masked as a
+ * test failure: both dispatch paths rethrow it to the caller. The sequential
+ * path stops at the failing group; the pool path unwraps it from the group
+ * future, rethrows it and closes the pool with its bounded shutdown, so the
+ * results of the aborted wave are not returned.</p>
  *
  * <p>An {@link InterruptedException} restores the interrupt flag and stops the
  * remaining groups: they are left for a later dispatch instead of being run
@@ -44,9 +49,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@link WorkerPool.Config} dispatches the groups through a {@link WorkerPool}
  * with separate UNIT and INTEGRATION capacities instead of running them one by
  * one. Submission is bounded by the pool capacity, results are still sorted by
- * identity, and a worker failure keeps the FAILED propagation of the sequential
- * path. A wave that needs a test type with zero configured capacity is rejected
- * with {@link IllegalArgumentException} before any group is submitted, so the
+ * identity, and a worker exception is still reported as FAILED results rather
+ * than losing the other groups. A wave that needs a test type with zero
+ * configured capacity is rejected with {@link IllegalArgumentException}
+ * before any group is submitted, so the
  * failure is atomic and no executed group's result is ever discarded. A further
  * overload injects a {@link ResourceLockManager} and a
  * {@link ResourceResolver}: the worker acquires the group's exclusive resources
@@ -233,6 +239,7 @@ public final class WaveExecutor implements WaveDispatcher {
                     interrupted = true;
                     results.addAll(await(current));
                 } catch (ExecutionException e) {
+                    WorkerPool.rethrowVmError(e);
                     results.addAll(failedGroup(
                             current.group().identities(), describe(e.getCause())));
                 } catch (CancellationException e) {
@@ -281,6 +288,7 @@ public final class WaveExecutor implements WaveDispatcher {
         try {
             return submitted.future().join();
         } catch (CompletionException e) {
+            WorkerPool.rethrowVmError(e);
             return failedGroup(
                     submitted.group().identities(), describe(e.getCause()));
         } catch (CancellationException e) {
@@ -307,7 +315,7 @@ public final class WaveExecutor implements WaveDispatcher {
             // flag: clearing it keeps the pooled thread usable for queued work.
             Thread.interrupted();
             return failedGroup(group.identities(), describe(e));
-        } catch (RuntimeException | Error e) {
+        } catch (RuntimeException e) {
             return failedGroup(group.identities(), describe(e));
         } finally {
             if (workerInterrupted.get()) {
@@ -365,6 +373,10 @@ public final class WaveExecutor implements WaveDispatcher {
         try {
             return normalize(identities, runner.run(task));
         } catch (Throwable throwable) {
+            if (throwable instanceof Error error) {
+                // A VM error is never a test verdict: rethrow instead of masking it.
+                throw error;
+            }
             if (throwable instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
                 if (workerInterrupted != null) {

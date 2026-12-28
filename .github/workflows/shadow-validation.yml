@@ -5,6 +5,30 @@
 # is never a required check and every job is continue-on-error, so a failure
 # here can never block a pull request.
 #
+# Trigger (MF-20): the replay starts when Test Affected (PR) COMPLETES for the
+# same head, not on the PR event itself. On `synchronize` the two workflows used
+# to race, the replay found no execution-results artifact and a sampled run
+# systematically measured nothing while still spending the monthly budget. The
+# workflow_run payload names the exact upstream run (id, head SHA) whose
+# artifacts are replayed. A FAILED Test Affected run still triggers: its
+# artifacts are uploaded with `if: always()`, the replay is fail-open, and a
+# measurement over whatever the selective run executed is still a measurement.
+# When the artifact is missing the run is marked not measured (no report, job
+# exit 1), never counted as a sample.
+#
+# Manual path: adding the `shadow` label still forces a run through
+# `pull_request: labeled` (the documented override); any other label is
+# ignored by the job `if`. It is not sampled, so it never silently duplicates
+# an automatic replay: a human adds it deliberately, and each replay that
+# starts is charged once by the budget below (two replays cost two runs, a
+# single run is never double counted).
+#
+# Fork PRs: workflow_run.pull_requests is empty, so the PR number is resolved
+# from the head SHA through the GitHub API. Every context value (PR number,
+# labels, head SHA, upstream run id) is derived from the workflow_run payload
+# (or from the resolved PR on the manual path), passed to shell through env,
+# and never inlined as a `${{ }}` expression.
+#
 # Gating (decision body below):
 #   * the `shadow` label forces a run (manual override of the budget);
 #   * the SHADOW_VALIDATION repository variable forces a run;
@@ -15,26 +39,37 @@
 # systematic sample (the manifest records it); live PR runs use the stable
 # PR-number stride as their documented stand-in, at the same 10% rate.
 #
-# Budget and concurrency (protocol §8): the `decide` job counts the runs
-# already started this month and the decision body defers sampled runs once the
-# 20-runs/month cap is reached; the workflow-level concurrency group serializes
-# runs so two jobs cannot both see the last free slot. A run over the cap waits
-# for the next month: the sample is never widened to catch up.
+# Budget and concurrency (protocol §8): the `decide` job counts the replays
+# already measured this month and the decision body defers sampled runs once
+# the 20-runs/month cap is reached; the workflow-level concurrency group
+# serializes runs so two jobs cannot both see the last free slot. A run over the
+# cap waits for the next month: the sample is never widened to catch up. The
+# count is the number of published shadow reports: a decide-only run (sample
+# miss, non-shadow label) and a replay that could not measure publish no report
+# and spend no budget, so a not-measured run is never treated as one of the 20
+# samples.
 #
 # The full reference suite runs in this job with an explicit 360-minute
 # timeout, fail-at-end so a test failure does not truncate the reactor, and its
 # reactor outcome is recorded. The bound is published only when the reference
 # is complete (every reactor module ran, every module with test sources
 # produced reports, no report is truncated); a truncated reference could only
-# overstate recall. The selective plan/results come from the latest Test
+# overstate recall. The selective plan/results come from the completed Test
 # Affected (PR) run of the same PR head. The report is published as an
 # artifact, and the run is marked not-measured (still non-blocking) when there
 # is nothing to replay.
 name: Shadow Validation (PR)
 
 on:
+  # The automatic path: the selective artifacts already exist when the replay
+  # starts. `completed` includes failed and cancelled runs; the download step
+  # decides on the artifacts, not on the upstream conclusion.
+  workflow_run:
+    workflows: ["Test Affected (PR)"]
+    types: [completed]
+  # The manual override: only the `shadow` label starts a run (job `if`).
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [labeled]
 
 permissions:
   contents: read   # checkout
@@ -51,34 +86,101 @@ concurrency:
 jobs:
   decide:
     name: Shadow sample
+    # Automatic runs come from Test Affected's completion; a `shadow` label is
+    # the only manual re-trigger. Other labels are ignored here so they cannot
+    # create a replay or touch the budget.
+    if: >-
+      github.event_name == 'workflow_run' ||
+      (github.event_name == 'pull_request' && github.event.label.name == 'shadow')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
     outputs:
       run: ${{ steps.decision.outputs.run }}
+      head_sha: ${{ steps.context.outputs.head_sha }}
+      run_id: ${{ steps.context.outputs.run_id }}
     steps:
       - name: Count shadow runs this month
         id: budget
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A replay is charged only once it published its report artifact:
+          # a decide-only run and a run that could not measure upload nothing
+          # under that name and spend no budget. The concurrency group
+          # serializes runs, so the previous run's artifact exists here.
+          # Every page is followed: the count must not stop at the first 100.
+          # A repository retention cap below the report's 90 days expires old
+          # reports early and undercounts the month, so the cap would be soft.
           MONTH_START="$(date -u +%Y-%m-01)"
-          COUNT="$(gh run list --repo "$GITHUB_REPOSITORY" \
-            --workflow shadow-validation.yml --created ">=$MONTH_START" \
-            --limit 100 --json databaseId \
-            --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID:-0})] | length" \
-            2>/dev/null || true)"
+          # --paginate applies --jq per page: sum the page counts.
+          COUNT="$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/artifacts?name=shadow-validation-report&per_page=100" \
+            --jq "[.artifacts[] | select(.expired == false and .created_at >= \"${MONTH_START}T00:00:00Z\")] | length" \
+            2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
           case "$COUNT" in
             ''|*[!0-9]*) COUNT=0 ;;
           esac
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           echo "Shadow runs this month before this one: $COUNT"
 
+      - name: Resolve the pull request context
+        id: context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          # workflow_run payload (empty on a pull_request event)
+          WR_RUN_ID: ${{ github.event.workflow_run.id }}
+          WR_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WR_PULL_REQUESTS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+          # pull_request payload (empty on a workflow_run event)
+          EVENT_PR_NUMBER: ${{ github.event.number }}
+        run: |
+          # >>> SHADOW: resolve context
+          PR_NUMBER=""
+          HEAD_SHA=""
+          RUN_ID=""
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            # Exact upstream run and head: no lookup, no race.
+            RUN_ID="$WR_RUN_ID"
+            HEAD_SHA="$WR_HEAD_SHA"
+            PR_NUMBER="$(printf '%s' "$WR_PULL_REQUESTS" \
+              | python3 -c 'import json,sys; d=json.load(sys.stdin) or []; print(d[0]["number"] if d else "")' \
+              2>/dev/null || true)"
+            if [ -z "$PR_NUMBER" ] && [ -n "$HEAD_SHA" ]; then
+              # Fork PR: workflow_run.pull_requests is empty. Resolve the PR
+              # from the head SHA; the artifacts still belong to RUN_ID here.
+              PR_NUMBER="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" \
+                --jq '([.[] | select(.state == "open")][0].number // "")' \
+                2>/dev/null || true)"
+            fi
+          else
+            # Manual `shadow` label: the event only names the PR; resolve head.
+            PR_NUMBER="$EVENT_PR_NUMBER"
+            if [ -n "$PR_NUMBER" ]; then
+              HEAD_SHA="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+                --json headRefOid --jq '.headRefOid' 2>/dev/null || true)"
+            fi
+          fi
+          PR_LABELS=""
+          if [ -n "$PR_NUMBER" ]; then
+            PR_LABELS="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null || true)"
+          fi
+          {
+            echo "pr_number=$PR_NUMBER"
+            echo "pr_labels=$PR_LABELS"
+            echo "head_sha=$HEAD_SHA"
+            echo "run_id=$RUN_ID"
+          } >> "$GITHUB_OUTPUT"
+          echo "Shadow context: PR ${PR_NUMBER:-unknown}, head ${HEAD_SHA:-unknown}, run ${RUN_ID:-resolved at download}"
+          # <<< SHADOW: resolve context
+
       - name: Decide whether to replay this PR
         id: decision
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PR_NUMBER: ${{ steps.context.outputs.pr_number }}
+          PR_LABELS: ${{ steps.context.outputs.pr_labels }}
           SAMPLE_RATE: '10'
           FORCE_SHADOW: ${{ vars.SHADOW_VALIDATION || 'false' }}
           SHADOW_MONTHLY_CAP: '20'
@@ -89,10 +191,16 @@ jobs:
           case ",${PR_LABELS}," in
             *,shadow,*) LABELED=true ;;
           esac
-          NUMBER="${PR_NUMBER:-0}"
-          case "$NUMBER" in
-            ''|*[!0-9]*) NUMBER=0 ;;
+          # An unresolved PR must never be sampled as PR 0: 0 % 100 < 10 would
+          # otherwise replay a phantom PR.
+          case "${PR_NUMBER:-}" in
+            ''|*[!0-9]*)
+              echo "no pull request resolved for this run: replay skipped" >&2
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
           esac
+          NUMBER="$PR_NUMBER"
           SAMPLED=false
           if [ $((NUMBER % 100)) -lt "$SAMPLE_RATE" ]; then
             SAMPLED=true
@@ -125,7 +233,9 @@ jobs:
   shadow:
     name: Shadow replay
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    # An unresolved head would make checkout fall back to the default branch
+    # and measure the wrong code: skip instead.
+    if: needs.decide.outputs.run == 'true' && needs.decide.outputs.head_sha != ''
     runs-on: ubuntu-latest
     timeout-minutes: 360
     # Fail-open: the outcome of this job never reaches the PR.
@@ -135,7 +245,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.decide.outputs.head_sha }}
+          # The read-only token must not stay reachable in .git/config for
+          # the PR code this job checks out and executes.
+          persist-credentials: false
 
       - name: Install JDK 21
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
@@ -143,6 +256,21 @@ jobs:
           java-version: 21
           distribution: 'temurin'
           cache: 'maven'
+
+      # Restore-only compile/package cache from weekly impact-index assemble.
+      # Surefire/failsafe are runAlways, so the reference suite still runs in
+      # full; only unchanged module compilation/packaging is reused.
+      - name: Restore Maven build cache (compile/package only)
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.m2/build-cache
+          key: maven-build-cache-${{ runner.os }}-assemble-${{ github.run_id }}
+          restore-keys: |
+            maven-build-cache-${{ runner.os }}-assemble-
+          fail-on-cache-miss: false
+
+      - name: Enable Maven build cache (compile-restore only; tests always run)
+        run: bash tools/ci/enable-build-cache.sh
 
       # Best effort: when the PR has no execution-results artifact (plan flag
       # off, no Test Affected run, artifact expired) the replay is not measured.
@@ -152,16 +280,24 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ needs.decide.outputs.head_sha }}
+          WORKFLOW_RUN_ID: ${{ needs.decide.outputs.run_id }}
         run: |
           # >>> SHADOW: selective download
           mkdir -p target/test-graph/selective target/test-graph/shadow
-          RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" \
-            --workflow test-affected.yml --branch "$HEAD_REF" --limit 20 \
-            --json databaseId,headSha \
-            --jq "[.[] | select(.headSha == \"$HEAD_SHA\")][0].databaseId" \
-            2>/dev/null || true)"
+          # The completed Test Affected run is the trigger: its artifacts are
+          # the selective plan/results for exactly this head. On the manual
+          # label path there is no run id, so resolve the run for the head.
+          RUN_ID="${WORKFLOW_RUN_ID:-}"
+          if [ -z "$RUN_ID" ]; then
+            # Only a completed run has final artifacts: an in-progress run
+            # would race the manual path exactly like the old trigger did.
+            RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" \
+              --workflow test-affected.yml --commit "$HEAD_SHA" --limit 20 \
+              --json databaseId,headSha,status \
+              --jq "[.[] | select(.headSha == \"$HEAD_SHA\" and .status == \"completed\")][0].databaseId" \
+              2>/dev/null || true)"
+          fi
           if [ -n "$RUN_ID" ]; then
             gh run download "$RUN_ID" -n execution-results \
               -D target/test-graph/selective || true
@@ -250,6 +386,8 @@ jobs:
       - name: Shadow report
         if: steps.selective.outputs.available == 'true'
         continue-on-error: true
+        env:
+          HEAD_SHA: ${{ needs.decide.outputs.head_sha }}
         run: |
           SHADOW_DIR=target/test-graph/shadow
           COMPLETE=false
@@ -282,7 +420,7 @@ jobs:
             org.dspace.testgraph.scheduler.ShadowReportCommand \
             --selective target/test-graph/selective/execution-results.json \
             --full "$SHADOW_DIR/full-results.json" \
-            --commit "${{ github.event.pull_request.head.sha }}" \
+            --commit "$HEAD_SHA" \
             "${RERUN_ARGS[@]}" "${MANIFEST_ARGS[@]}" \
             --out "$SHADOW_DIR/shadow-report.json" \
             --summary "$SHADOW_DIR/shadow-summary.txt" || rc=$?
@@ -298,7 +436,7 @@ jobs:
           exit 1
 
       - name: Upload shadow report
-        if: always()
+        if: always() && steps.selective.outputs.available == 'true'
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -312,5 +450,20 @@ jobs:
             target/test-graph/shadow/maven-full.log
             target/test-graph/selective/execution-results.json
             target/test-graph/selective/execution-plan.json
+          if-no-files-found: warn
+          # The monthly budget counts these artifacts: they must outlive the
+          # month they were created in (the repository default is 90 days; a
+          # lower repository cap undercounts the budget, see the budget step).
+          retention-days: 90
+
+      # A run that could not measure keeps its evidence under a DIFFERENT
+      # name, so it is never counted as one of the monthly samples.
+      - name: Upload not-measured note
+        if: always() && steps.selective.outputs.available != 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: shadow-validation-not-measured
+          path: target/test-graph/shadow/shadow-summary.txt
           if-no-files-found: warn
           retention-days: 14

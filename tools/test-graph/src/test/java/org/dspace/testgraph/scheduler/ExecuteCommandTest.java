@@ -13,8 +13,17 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.sql.DriverManager;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
@@ -29,6 +38,9 @@ class ExecuteCommandTest {
 
     private static final String INDEX_VERSION =
             "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /** Upper bound for cross-thread waits: latches and barriers, never sleeps. */
+    private static final long TIMEOUT_SECONDS = 10;
 
     /** Two waves, deliberately not in identity order (webapp first, api second). */
     private static final String PLAN_JSON = """
@@ -522,6 +534,74 @@ class ExecuteCommandTest {
     }
 
     @Test
+    void interruptedRunPublishesNoPartialJsonAndTheRetryCompletes() throws Exception {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        Path historyFile = tmp.resolve("history.db");
+        seedHistory(historyFile, "dspace-api", "org.dspace.a.ATest", ExecutionState.DONE, 100L);
+        seedHistory(historyFile, "dspace-server-webapp",
+                "org.dspace.app.rest.ItemRestIT", ExecutionState.DONE, 100L);
+
+        // First attempt: the runner interrupts the thread after the first group,
+        // as a cancelled CI run would.
+        FakeTestRunner interrupted = new FakeTestRunner();
+        interrupted.onRun = task -> {
+            if (task.identities().stream()
+                    .anyMatch(identity -> identity.testClass().contains("ItemRestIT"))) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        Cli first;
+        try {
+            first = run(interrupted,
+                    "--history", historyFile.toString(),
+                    "--retention", "20,30",
+                    "--plan", plan.toString(),
+                    "--results", results.toString(),
+                    "--metrics", metrics.toString(),
+                    "--universe", "4");
+        } finally {
+            // A retry driver clears the flag the cancelled attempt left set.
+            Thread.interrupted();
+        }
+
+        assertEquals(ExecuteCommand.EXIT_EXECUTION_FAILED, first.rc(), first.err());
+        assertEquals(1, interrupted.tasks.size(), "no group is dispatched after the interrupt");
+        // No partial JSON: both files are complete and parseable, and every
+        // selected identity has a terminal verdict (never a truncated array).
+        List<ExecuteCommand.ExecutionResultRow> firstRows =
+                ExecuteCommand.parseResults(Files.readString(results));
+        assertEquals(2, firstRows.size(), "the interrupted attempt reports every selected identity");
+        assertTrue(firstRows.stream().allMatch(row -> row.state().isTerminal()));
+        ExecuteCommand.ExecutionResultRow unexecuted = firstRows.stream()
+                .filter(row -> row.testClass().contains("ATest"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(ExecutionState.FAILED, unexecuted.state(), "a test that never ran is not green");
+        MetricsReport.fromJson(Files.readString(metrics)); // metrics JSON is complete too
+
+        // Retry to the SAME output paths: it must replace the interrupted
+        // attempt with a complete, all-DONE result.
+        FakeTestRunner retry = new FakeTestRunner();
+        Cli second = run(retry,
+                "--history", historyFile.toString(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "4");
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, second.rc(), second.err());
+        assertEquals(2, retry.tasks.size(), "the retry executes every group again");
+        List<ExecuteCommand.ExecutionResultRow> retryRows =
+                ExecuteCommand.parseResults(Files.readString(results));
+        assertEquals(2, retryRows.size());
+        assertTrue(retryRows.stream().allMatch(row -> row.state() == ExecutionState.DONE),
+                "the retry must leave no FAILED row from the interrupted attempt");
+        assertEquals(2, MetricsReport.fromJson(Files.readString(metrics)).executedTests());
+    }
+
+    @Test
     void firstFeedbackDurationFollowsResultOrderNotPlanOrder() throws IOException {
         // Wave 1 lists the slow test first; the executor returns identities in
         // its deterministic order, which is the completion order observed here.
@@ -550,6 +630,259 @@ class ExecuteCommandTest {
         assertEquals(7L, report.firstFeedbackDuration(),
                 "first feedback is the first completed result, not the first plan row");
         assertEquals(107L, report.executionDuration());
+    }
+
+    /** One wave with two integration groups in different modules. */
+    private static final String TWO_IT_GROUPS_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.AIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    /** One wave with two unit groups in different modules. */
+    private static final String TWO_UNIT_GROUPS_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.ATest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BTest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    /** Two waves, integration first: with no unit capacity the IT wave would run first. */
+    private static final String IT_THEN_UNIT_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.AIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]},
+               {"id":2,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BTest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    /** Two waves, unit first: with no integration capacity the UT wave would run first. */
+    private static final String UNIT_THEN_IT_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.ATest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]},
+               {"id":2,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    /**
+     * Runner that records per-group intervals and makes concurrently running
+     * groups meet at a barrier. A serialized run lets the barrier time out, so
+     * {@link #overlapped} stays false; a concurrent run trips it.
+     */
+    private static final class RecordingRunner implements TestRunner {
+
+        private final CyclicBarrier barrier;
+        private final AtomicInteger active = new AtomicInteger();
+        private final AtomicInteger maxActive = new AtomicInteger();
+        private final AtomicBoolean overlapped = new AtomicBoolean();
+        private final Map<String, long[]> intervals = new ConcurrentHashMap<>();
+
+        RecordingRunner(int parties) {
+            this.barrier = new CyclicBarrier(parties);
+        }
+
+        @Override
+        public List<TestExecutionResult> run(TestExecutionTask task) {
+            long start = System.nanoTime();
+            int now = active.incrementAndGet();
+            maxActive.accumulateAndGet(now, Math::max);
+            try {
+                barrier.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                overlapped.set(true);
+            } catch (TimeoutException | BrokenBarrierException ignored) {
+                // Serialized: the other group cannot reach the barrier.
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                active.decrementAndGet();
+                intervals.put(
+                        task.identity().module(),
+                        new long[] {start, System.nanoTime()});
+            }
+            return task.identities().stream()
+                    .map(identity -> TestExecutionResult.done(identity, 1L))
+                    .toList();
+        }
+    }
+
+    private static String[] withOptions(String[] base, String... options) {
+        String[] merged = new String[base.length + options.length];
+        System.arraycopy(options, 0, merged, 0, options.length);
+        System.arraycopy(base, 0, merged, options.length, base.length);
+        return merged;
+    }
+
+    private static void assertNoOverlap(Map<String, long[]> intervals, String first, String second) {
+        long[] left = intervals.get(first);
+        long[] right = intervals.get(second);
+        assertTrue(left != null && right != null, intervals.toString());
+        assertTrue(left[1] <= right[0] || right[1] <= left[0],
+                "execution intervals must not overlap: " + intervals);
+    }
+
+    @Test
+    void workersOptionSerializesIntegrationGroupsSharingADatabase() throws IOException {
+        Path plan = write("plan.json", TWO_IT_GROUPS_PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        // Integration capacity 2: only the resource locks can serialize the
+        // two IT groups (they share the production external services).
+        RecordingRunner runner = new RecordingRunner(2);
+
+        Cli cli = run(runner, withOptions(
+                args(plan, results, metrics), "--workers", "2", "--it-workers", "2"));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertFalse(runner.overlapped.get(), "two IT groups must never run at the same time");
+        assertEquals(1, runner.maxActive.get());
+        assertNoOverlap(runner.intervals, "dspace-api", "dspace-server-webapp");
+    }
+
+    @Test
+    void workersOptionRunsUnitGroupsInParallel() throws IOException {
+        Path plan = write("plan.json", TWO_UNIT_GROUPS_PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        // Three workers, one reserved for integration: two unit workers.
+        RecordingRunner runner = new RecordingRunner(2);
+
+        Cli cli = run(runner, withOptions(
+                args(plan, results, metrics), "--workers", "3", "--it-workers", "1"));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertTrue(runner.overlapped.get(), "two unit groups must run at the same time");
+        assertEquals(2, runner.maxActive.get());
+    }
+
+    @Test
+    void withoutWorkersOptionExecutionStaysSequential() throws IOException {
+        Path plan = write("plan.json", TWO_UNIT_GROUPS_PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        RecordingRunner runner = new RecordingRunner(1);
+
+        Cli cli = run(runner, args(plan, results, metrics));
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(), cli.err());
+        assertEquals(1, runner.maxActive.get(), "the default path must stay sequential");
+        assertEquals(2, ExecuteCommand.parseResults(Files.readString(results)).size());
+    }
+
+    /** One wave with three groups: two unit modules and one integration module. */
+    private static final String THREE_GROUPS_PLAN_JSON = """
+            {"schemaVersion":"1.0","commit":"abc123","indexVersion":"%s",
+             "strategy":"SINGLE_PASS","confidence":"HIGH","fallbackReason":"NONE",
+             "waves":[
+               {"id":1,"type":"SINGLE_PASS","tests":[
+                 {"module":"dspace-api","testClass":"org.dspace.a.ATest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                 {"module":"dspace-oai","testClass":"org.dspace.oai.OaiIT",
+                  "testType":"INTEGRATION","impactReason":"DIRECT_CHANGE","confidence":"HIGH"},
+                 {"module":"dspace-server-webapp","testClass":"org.dspace.b.BTest",
+                  "testType":"UNIT","impactReason":"DIRECT_CHANGE","confidence":"HIGH"}]}]}
+            """.formatted(INDEX_VERSION);
+
+    @Test
+    void workersReproduceTheSequentialResultsAndMetrics() throws IOException {
+        Path plan = write("plan.json", THREE_GROUPS_PLAN_JSON);
+        Path sequentialResults = tmp.resolve("sequential-results.json");
+        Path sequentialMetrics = tmp.resolve("sequential-metrics.json");
+        Path firstResults = tmp.resolve("first-results.json");
+        Path firstMetrics = tmp.resolve("first-metrics.json");
+        Path secondResults = tmp.resolve("second-results.json");
+        Path secondMetrics = tmp.resolve("second-metrics.json");
+        TestRunner runner = task -> task.identities().stream()
+                .map(identity -> TestExecutionResult.done(identity, 7L))
+                .toList();
+
+        assertEquals(0, run(runner, args(plan, sequentialResults, sequentialMetrics)).rc());
+        assertEquals(0, run(runner, withOptions(
+                        args(plan, firstResults, firstMetrics),
+                        "--workers", "3", "--it-workers", "1"))
+                .rc());
+        assertEquals(0, run(runner, withOptions(
+                        args(plan, secondResults, secondMetrics),
+                        "--workers", "3", "--it-workers", "1"))
+                .rc());
+
+        String baseline = Files.readString(sequentialResults);
+        assertEquals(baseline, Files.readString(firstResults),
+                "parallel execution must reproduce the sequential result rows");
+        assertEquals(baseline, Files.readString(secondResults));
+        assertEquals(Files.readString(sequentialMetrics), Files.readString(firstMetrics),
+                "parallel execution must reproduce the sequential metrics aggregation");
+        assertEquals(Files.readString(sequentialMetrics), Files.readString(secondMetrics));
+    }
+
+    @Test
+    void aWorkerSplitWithoutTheCapacityAPlanNeedsIsRejectedBeforeExecution() throws IOException {
+        Path itThenUnit = write("it-unit.json", IT_THEN_UNIT_PLAN_JSON);
+        Path unitThenIt = write("unit-it.json", UNIT_THEN_IT_PLAN_JSON);
+        Path out = tmp.resolve("o.json");
+        Path metrics = tmp.resolve("m.json");
+        AtomicInteger executions = new AtomicInteger();
+        TestRunner runner = task -> {
+            executions.incrementAndGet();
+            return task.identities().stream()
+                    .map(identity -> TestExecutionResult.done(identity, 1L))
+                    .toList();
+        };
+
+        // --it-workers == --workers: zero unit capacity.
+        Cli noUnit = run(runner, withOptions(
+                args(itThenUnit, out, metrics), "--workers", "2", "--it-workers", "2"));
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, noUnit.rc());
+        assertTrue(noUnit.err().contains("unit capacity"), noUnit.err());
+        assertEquals(0, executions.get(),
+                "no wave may run before the capacity check, or its results are lost");
+
+        // --it-workers 0: zero integration capacity.
+        executions.set(0);
+        Cli noIntegration = run(runner, withOptions(
+                args(unitThenIt, out, metrics), "--workers", "2", "--it-workers", "0"));
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, noIntegration.rc());
+        assertTrue(noIntegration.err().contains("integration capacity"), noIntegration.err());
+        assertEquals(0, executions.get());
+    }
+
+    @Test
+    void invalidWorkerOptionsReturnInvalidInput() throws IOException {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path out = tmp.resolve("o.json");
+        String[] valid = args(plan, out, out);
+
+        Cli zero = run(new FakeTestRunner(), withOptions(valid, "--workers", "0"));
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, zero.rc());
+        assertTrue(zero.err().contains("--workers must be >= 1"), zero.err());
+
+        Cli negative = run(new FakeTestRunner(), withOptions(valid, "--workers", "-1"));
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, negative.rc());
+        assertTrue(negative.err().contains("--workers must be >= 1"), negative.err());
+
+        Cli overSplit = run(new FakeTestRunner(),
+                withOptions(valid, "--workers", "2", "--it-workers", "3"));
+        assertEquals(ExecuteCommand.EXIT_INVALID_INPUT, overSplit.rc());
+        assertTrue(
+                overSplit.err().contains("--it-workers must not exceed --workers"),
+                overSplit.err());
     }
 
     /** One wave with two groups; history favours the identity that is second in plan order. */
@@ -607,6 +940,122 @@ class ExecuteCommandTest {
                 List.of("dspace-server-webapp", "dspace-api"),
                 runner.tasks.stream().map(task -> task.command().get(3)).toList(),
                 "the faster, riskier group must be dispatched first");
+    }
+
+    @Test
+    void historyRecordsThisRunAndTheNextRunRanksByIt() throws Exception {
+        Path plan = write("priority-plan.json", PRIORITY_PLAN_JSON);
+        Path historyFile = tmp.resolve("history.db");
+
+        // First run: no history yet, so plan order. The slow clean test passes,
+        // the fast one fails - exactly the signal the ranking should learn.
+        FakeTestRunner first = new FakeTestRunner();
+        first.behavior = task -> task.identities().stream()
+                .map(identity -> identity.testClass().contains("SlowCleanTest")
+                        ? TestExecutionResult.done(identity, 5000L)
+                        : TestExecutionResult.failed(identity, 7, 1000L, "boom"))
+                .toList();
+        Cli firstCli = run(first,
+                "--plan", plan.toString(),
+                "--results", tmp.resolve("results.json").toString(),
+                "--metrics", tmp.resolve("metrics.json").toString(),
+                "--universe", "2",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_EXECUTION_FAILED, firstCli.rc(), firstCli.err());
+        try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
+            List<TestExecution> slow =
+                    history.executions("dspace-api", "org.dspace.a.SlowCleanTest");
+            assertEquals(1, slow.size(), "the executed identity must be recorded");
+            assertEquals(ExecutionState.DONE, slow.get(0).status());
+            assertEquals(5000L, slow.get(0).durationMs());
+            List<TestExecution> fast =
+                    history.executions("dspace-server-webapp", "org.dspace.b.FastFailingTest");
+            assertEquals(1, fast.size(), "the failed identity must be recorded too");
+            assertEquals(ExecutionState.FAILED, fast.get(0).status());
+        }
+
+        // Second run on the same store: the recorded failure/duration flips the
+        // dispatch order even though the plan is unchanged.
+        FakeTestRunner second = new FakeTestRunner();
+        Cli secondCli = run(second,
+                "--plan", plan.toString(),
+                "--results", tmp.resolve("results.json").toString(),
+                "--metrics", tmp.resolve("metrics.json").toString(),
+                "--universe", "2",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, secondCli.rc(), secondCli.err());
+        assertEquals(
+                List.of("dspace-server-webapp", "dspace-api"),
+                second.tasks.stream().map(task -> task.command().get(3)).toList(),
+                "the next run must rank by the history the previous one recorded");
+    }
+
+    @Test
+    void unusableHistoryIsAWarningNotAGate() throws Exception {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        Path historyDir = Files.createDirectories(tmp.resolve("history"));
+        Path historyFile = historyDir.resolve("test-history.db");
+        Files.writeString(historyFile, "this is not a sqlite database");
+
+        Cli cli = run(new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "4",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(),
+                "history is an optimization: an unusable store must not fail the gate");
+        assertTrue(cli.err().contains("ignoring unusable test history"), cli.err());
+        assertTrue(Files.exists(tmp.resolve("history-unusable/test-history.db.unusable")),
+                "the unusable store must be kept as a backup outside the uploaded directory");
+        try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
+            assertEquals(1, history.executions("dspace-api", "org.dspace.a.ATest").size(),
+                    "a fresh store bootstraps and records this run");
+        }
+        // The uploaded directory is `history/`: it must contain the store only,
+        // never the backup (or every run would re-download and re-upload it).
+        try (var files = Files.list(historyDir)) {
+            assertEquals(
+                    List.of("test-history.db"),
+                    files.map(file -> file.getFileName().toString()).sorted().toList(),
+                    "the uploaded history directory must stay clean");
+        }
+    }
+
+    @Test
+    void historyWriteFailureIsAWarningNotAGate() throws Exception {
+        Path plan = write("plan.json", PLAN_JSON);
+        Path results = tmp.resolve("results.json");
+        Path metrics = tmp.resolve("metrics.json");
+        Path historyFile = tmp.resolve("history.db");
+        try (TestHistoryRepository history = new TestHistoryRepository(historyFile)) {
+            // schema only: the store opens and reads fine
+        }
+        // Poison writes at save() time: a valid store whose next INSERT fails.
+        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + historyFile);
+                var statement = connection.createStatement()) {
+            statement.execute("CREATE TRIGGER fail_history_save BEFORE INSERT ON test_execution "
+                    + "BEGIN SELECT RAISE(ABORT, 'injected write failure'); END");
+        }
+
+        Cli cli = run(new FakeTestRunner(),
+                "--plan", plan.toString(),
+                "--results", results.toString(),
+                "--metrics", metrics.toString(),
+                "--universe", "4",
+                "--history", historyFile.toString());
+
+        assertEquals(ExecuteCommand.EXIT_SUCCESS, cli.rc(),
+                "a history write failure must not fail the gate: " + cli.err());
+        assertTrue(cli.err().contains("test history not updated"), cli.err());
+        assertEquals(2, ExecuteCommand.parseResults(Files.readString(results)).size(),
+                "the run verdicts are still published");
+        assertTrue(Files.exists(tmp.resolve("metrics.json")), "metrics are still published");
     }
 
     @Test

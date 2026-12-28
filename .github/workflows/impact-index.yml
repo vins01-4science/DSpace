@@ -94,12 +94,16 @@ jobs:
           cache: 'maven'
 
       # Persist the Maven build-cache directory (the extension's content-
-      # addressed store). Shared across all build jobs via restore-keys.
+      # addressed store). Run-scoped key: this job is the ONLY writer, so every
+      # weekly run refreshes the cache instead of reusing a stale static key.
+      # All other jobs restore this prefix read-only.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.m2/build-cache
-          key: maven-build-cache-${{ runner.os }}-assemble
-          restore-keys: maven-build-cache-${{ runner.os }}-
+          key: maven-build-cache-${{ runner.os }}-assemble-${{ github.run_id }}
+          restore-keys: |
+            maven-build-cache-${{ runner.os }}-assemble-
+            maven-build-cache-${{ runner.os }}-
 
       # Maven build-cache extension + the jars the single-file TestGraph.java
       # tool needs at runtime. Guarded: only fires mvn when a jar is genuinely
@@ -143,37 +147,11 @@ jobs:
       # Enable the Maven build-cache extension (see merge-patch.yml): restores
       # per-goal outputs keyed on real inputs; surefire/failsafe are in
       # executionControl/runAlways so tests ALWAYS execute (fresh .exec).
+      # Enable the Maven build-cache extension (see merge-patch.yml): restores
+      # per-goal outputs keyed on real inputs; surefire/failsafe are in
+      # executionControl/runAlways so tests ALWAYS execute (fresh .exec).
       - name: Enable Maven build cache (compile-restore only; tests always run)
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/.mvn" "$RUNNER_TEMP/build-cache-config"
-          # Load the extension as a CORE extension (repo-level .mvn/extensions.xml,
-          # CI-only — never committed). `-Dmaven.ext.class.path` is NOT supported:
-          # it loads in a child realm where Sisu cannot inject CacheControllerImpl.
-          cat > "$GITHUB_WORKSPACE/.mvn/extensions.xml" <<'EOF'
-          <extensions xmlns="http://maven.apache.org/EXTENSIONS/1.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/EXTENSIONS/1.0.0 https://maven.apache.org/xsd/core-extensions-1.0.0.xsd">
-              <extension>
-                  <groupId>org.apache.maven.extensions</groupId>
-                  <artifactId>maven-build-cache-extension</artifactId>
-                  <version>1.2.3</version>
-              </extension>
-          </extensions>
-          EOF
-          cat > "$RUNNER_TEMP/build-cache-config/maven-build-cache-config.xml" <<'EOF'
-          <cache xmlns="http://maven.apache.org/BUILD-CACHE-CONFIG/1.2.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/BUILD-CACHE-CONFIG/1.2.0 https://maven.apache.org/xsd/build-cache-config-1.2.0.xsd">
-              <configuration>
-                  <enabled>true</enabled>
-              </configuration>
-              <executionControl>
-                  <runAlways>
-                      <plugins>
-                          <plugin artifactId="maven-surefire-plugin"/>
-                          <plugin artifactId="maven-failsafe-plugin"/>
-                      </plugins>
-                  </runAlways>
-              </executionControl>
-          </cache>
-          EOF
-          echo "MAVEN_OPTS=-Xmx2048M -Dmaven.build.cache.configPath=$RUNNER_TEMP/build-cache-config/maven-build-cache-config.xml -Dmaven.build.cache.location=$HOME/.m2/build-cache" >> "$GITHUB_ENV"
+        run: bash tools/ci/enable-build-cache.sh
 
       # dspace-test-trace is NOT part of the reactor (added as a test dependency
       # by the test-class-graph profile), so install it explicitly. Bypass the
@@ -188,7 +166,19 @@ jobs:
       # so every module's tests (notably dspace-api's AbstractDSpaceTest) can run.
       - name: Assemble test install (skip tests)
         run: |
-          mvn -B -V install -P-assembly -Ptest-class-graph \
+          mvn -B -V install -P-assembly -Ptest-class-graph -T 2 \
+            -DskipTests -DskipUnitTests=true -DskipIntegrationTests=true \
+            -Denforcer.skip=true -Dcheckstyle.skip=true -Dlicense.skip=true \
+            -Dxml.skip=true -Dspotbugs.skip=true -Dpmd.skip=true
+
+      # Also seed the same content-addressed cache for consumers that do NOT
+      # activate test-class-graph (test-affected.yml, build.yml). The profile
+      # changes the effective POM, hence the cache key, so without this warm-up
+      # those workflows would miss the assemble cache. One extra weekly install
+      # buys multi-minute compile/package restores on every PR and weekly build.
+      - name: Warm non-profile build cache (skip tests)
+        run: |
+          mvn -B -V install -P-assembly -T 2 \
             -DskipTests -DskipUnitTests=true -DskipIntegrationTests=true \
             -Denforcer.skip=true -Dcheckstyle.skip=true -Dlicense.skip=true \
             -Dxml.skip=true -Dspotbugs.skip=true -Dpmd.skip=true
@@ -223,50 +213,25 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
-      # Persist the Maven build-cache directory per module (shared across shards
-      # of the same module via restore-keys).
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      # Restore-only: every shard reads the assemble job's cache for this run.
+      # This removes 21 competing cache-save uploads (each previously rewrote a
+      # per-module static key) and avoids thrashing main's cache.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.m2/build-cache
-          key: maven-build-cache-${{ runner.os }}-${{ matrix.module }}
+          key: maven-build-cache-${{ runner.os }}-assemble-${{ github.run_id }}
           restore-keys: |
-            maven-build-cache-${{ runner.os }}-${{ matrix.module }}
-            maven-build-cache-${{ runner.os }}-
+            maven-build-cache-${{ runner.os }}-assemble-
+          fail-on-cache-miss: false
 
       # Enable the Maven build-cache extension (see merge-patch.yml): restores
       # per-goal outputs keyed on real inputs; surefire/failsafe are in
       # executionControl/runAlways so tests ALWAYS execute (fresh .exec).
+      # Enable the Maven build-cache extension (see merge-patch.yml): restores
+      # per-goal outputs keyed on real inputs; surefire/failsafe are in
+      # executionControl/runAlways so tests ALWAYS execute (fresh .exec).
       - name: Enable Maven build cache (compile-restore only; tests always run)
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/.mvn" "$RUNNER_TEMP/build-cache-config"
-          # Load the extension as a CORE extension (repo-level .mvn/extensions.xml,
-          # CI-only — never committed). `-Dmaven.ext.class.path` is NOT supported:
-          # it loads in a child realm where Sisu cannot inject CacheControllerImpl.
-          cat > "$GITHUB_WORKSPACE/.mvn/extensions.xml" <<'EOF'
-          <extensions xmlns="http://maven.apache.org/EXTENSIONS/1.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/EXTENSIONS/1.0.0 https://maven.apache.org/xsd/core-extensions-1.0.0.xsd">
-              <extension>
-                  <groupId>org.apache.maven.extensions</groupId>
-                  <artifactId>maven-build-cache-extension</artifactId>
-                  <version>1.2.3</version>
-              </extension>
-          </extensions>
-          EOF
-          cat > "$RUNNER_TEMP/build-cache-config/maven-build-cache-config.xml" <<'EOF'
-          <cache xmlns="http://maven.apache.org/BUILD-CACHE-CONFIG/1.2.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/BUILD-CACHE-CONFIG/1.2.0 https://maven.apache.org/xsd/build-cache-config-1.2.0.xsd">
-              <configuration>
-                  <enabled>true</enabled>
-              </configuration>
-              <executionControl>
-                  <runAlways>
-                      <plugins>
-                          <plugin artifactId="maven-surefire-plugin"/>
-                          <plugin artifactId="maven-failsafe-plugin"/>
-                      </plugins>
-                  </runAlways>
-              </executionControl>
-          </cache>
-          EOF
-          echo "MAVEN_OPTS=-Xmx2048M -Dmaven.build.cache.configPath=$RUNNER_TEMP/build-cache-config/maven-build-cache-config.xml -Dmaven.build.cache.location=$HOME/.m2/build-cache" >> "$GITHUB_ENV"
+        run: bash tools/ci/enable-build-cache.sh
 
       # Resolve the jars the single-file TestGraph.java tool needs at runtime.
       # Guarded: `assemble` warms most jars into the cache, so this only fires

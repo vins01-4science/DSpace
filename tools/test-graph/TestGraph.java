@@ -83,6 +83,12 @@ public class TestGraph {
      * {@code PRAGMA user_version}. Bump it whenever the logical schema or the
      * meaning of a table changes: readers reject anything else with exit code 3
      * so callers can force the full reactor instead of trusting a stale index.
+     *
+     * <p>Purely additive, optional tables do not bump it: {@code reflection_sites}
+     * was added the same way, and {@code test_modules} (module identity of each
+     * test class) follows that precedent. Old readers ignore a table they never
+     * query, and new readers must tolerate its absence (an old index simply has
+     * no module identity, see {@code impacted --with-module}).</p>
      */
     private static final int FORMAT_VERSION = 1;
 
@@ -98,10 +104,15 @@ public class TestGraph {
      */
     private static final String PROJECT_PACKAGE = "org.dspace.";
 
-    /** Tables that make up the logical content hashed into {@code meta.content_hash}. */
+    /**
+     * Tables that make up the logical content hashed into {@code meta.content_hash}.
+     * An optional table contributes its "absent" marker when an index predates it,
+     * so old and new indexes never collide by accident.
+     */
     private static final String[] HASHED_TABLES = {
         "class_refs", "cov_test", "cov_class", "cov_data", "property_refs", "bean_refs",
-        "config_keys", "bean_decls", "property_impact", "config_consumers", "reflection_sites"
+        "config_keys", "bean_decls", "property_impact", "config_consumers", "reflection_sites",
+        "test_modules"
     };
 
     // ---------------------------------------------------------------- static
@@ -1283,6 +1294,7 @@ public class TestGraph {
         private Map<String, Set<String>> preds;
         private Map<Integer, String> testNames;
         private Map<String, Integer> classIds;
+        private Map<String, List<String>> testModules;
         private Set<String> tables;
         private final Map<String, Map<String, Set<Integer>>> blobCache = new HashMap<>();
 
@@ -1338,6 +1350,29 @@ public class TestGraph {
                 }
             }
             return classIds;
+        }
+
+        /**
+         * Test class FQCN -> owning module(s). Empty when the index predates
+         * {@code test_modules} (old format, no module identity). A class may be
+         * listed by more than one module (same FQCN compiled twice): callers keep
+         * every module rather than picking one.
+         */
+        Map<String, List<String>> modules() throws SQLException {
+            if (testModules == null) {
+                testModules = new HashMap<>();
+                if (tables().contains("test_modules")) {
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "SELECT test, module FROM test_modules ORDER BY test, module");
+                         ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            testModules.computeIfAbsent(rs.getString(1), k -> new ArrayList<>())
+                                    .add(rs.getString(2));
+                        }
+                    }
+                }
+            }
+            return testModules;
         }
 
         /** test name -> covered lines, for a single class. Empty when unknown. */
@@ -1497,10 +1532,74 @@ public class TestGraph {
         return i < 0 ? key : key.substring(0, i);
     }
 
+    /**
+     * Owning class of a test key, keeping a bare class name whole: a per-test
+     * key is {@code Class.method} (the method starts lowercase), while a caller
+     * may also pass a bare {@code Class} or a nested {@code Outer$Inner}. This
+     * mirrors affected.sh's add_lookup_line rule so a class is never reduced to
+     * its package.
+     */
+    private static String ownerClassOf(String key) {
+        int i = key.lastIndexOf('.');
+        if (i > 0 && Character.isLowerCase(key.charAt(i + 1))) return key.substring(0, i);
+        return key;
+    }
+
     // ------------------------------------------------------------------ build
+
+    /**
+     * Identity of a module as stored in the index: the module directory made
+     * relative to the repository root (or, when no {@code .git} marker is
+     * visible, to the working directory - every pipeline script cds to the
+     * reactor root), with forward slashes, e.g. {@code dspace-api} or
+     * {@code dspace/modules/server}. This is the same value the workflows used to
+     * re-derive with {@code find}, so {@code (module, FQCN)} is directly
+     * comparable. {@code --module-name} overrides it; a module outside the
+     * repository and the working directory falls back to its directory name.
+     */
+    private static String moduleIdentity(Map<String, String> opts, Path module) {
+        String explicit = opts.get("module-name");
+        if (explicit != null && !explicit.isBlank()) {
+            return explicit.trim().replace('\\', '/');
+        }
+        Path abs = module.toAbsolutePath().normalize();
+        Path root = repoRoot(abs);
+        if (root != null) {
+            Path rel = root.relativize(abs);
+            if (!rel.toString().isEmpty()) {
+                return rel.toString().replace(File.separatorChar, '/');
+            }
+        }
+        Path cwd = Paths.get("").toAbsolutePath().normalize();
+        try {
+            Path rel = cwd.relativize(abs);
+            if (!rel.toString().isEmpty() && !rel.startsWith("..") && !rel.isAbsolute()) {
+                return rel.toString().replace(File.separatorChar, '/');
+            }
+        } catch (IllegalArgumentException ignored) {
+            // different root (e.g. Windows drive): use the directory name below
+        }
+        Path name = abs.getFileName();
+        return name == null ? abs.toString().replace(File.separatorChar, '/') : name.toString();
+    }
+
+    /**
+     * Nearest ancestor carrying a {@code .git} entry (a directory in a normal
+     * checkout, a file in a worktree), i.e. the repository root. Null when the
+     * tree has no git metadata (source tarball, test fixture).
+     */
+    private static Path repoRoot(Path start) {
+        Path cur = start;
+        while (cur != null) {
+            if (Files.exists(cur.resolve(".git"))) return cur;
+            cur = cur.getParent();
+        }
+        return null;
+    }
 
     private static void buildCmd(Map<String, String> opts) throws Exception {
         Path module = Paths.get(require(opts, "module"));
+        String moduleName = moduleIdentity(opts, module);
         Path perTest = Paths.get(opts.getOrDefault("per-test",
                 module.resolve("target/per-test").toString()));
         Path edgesFile = Paths.get(opts.getOrDefault("edges",
@@ -1749,7 +1848,7 @@ public class TestGraph {
             String[] drops = {"class_refs", "test_covers", "impact",
                     "cov_test", "cov_class", "cov_data",
                     "property_refs", "bean_refs", "config_keys", "bean_decls", "property_impact",
-                    "config_consumers", "reflection_sites", "meta"};
+                    "config_consumers", "reflection_sites", "test_modules", "meta"};
             for (String t : drops) c.createStatement().execute("DROP TABLE IF EXISTS " + t);
             c.createStatement().execute("CREATE TABLE class_refs(from_c TEXT, to_c TEXT, kind TEXT)");
             c.createStatement().execute("CREATE TABLE cov_test(id INTEGER PRIMARY KEY, name TEXT)");
@@ -1768,6 +1867,16 @@ public class TestGraph {
             if (anyReflection) {
                 c.createStatement().execute(
                         "CREATE TABLE reflection_sites(owner TEXT, kind TEXT, target TEXT)");
+            }
+            // Module identity of each test class (SPEC 4.2-TM). Optional like
+            // reflection_sites: created only when there are tests, and readers
+            // must degrade when an old index does not have it. One row per
+            // (test class, module) so a FQCN compiled in two modules keeps both.
+            Set<String> moduleTests = new TreeSet<>();
+            for (String t : testNames) moduleTests.add(ownerClassOf(t));
+            if (!moduleTests.isEmpty()) {
+                c.createStatement().execute(
+                        "CREATE TABLE test_modules(test TEXT, module TEXT)");
             }
             // meta is always present now: it carries the format version and the
             // index provenance that every consumer checks before trusting the DB.
@@ -1845,6 +1954,17 @@ public class TestGraph {
                         ps11.executeBatch();
                     }
                 }
+                if (!moduleTests.isEmpty()) {
+                    try (PreparedStatement psM = c.prepareStatement(
+                            "INSERT INTO test_modules VALUES (?,?)")) {
+                        for (String t : moduleTests) {
+                            psM.setString(1, t);
+                            psM.setString(2, moduleName);
+                            psM.addBatch();
+                        }
+                        psM.executeBatch();
+                    }
+                }
             }
             writeMeta(c, sourceCommit, anyReflection);
             c.commit();
@@ -1900,6 +2020,8 @@ public class TestGraph {
         Path db = Paths.get(require(opts, "db"));
         requireExistingIndex(db);
         boolean csv = opts.containsKey("csv");
+        // Opt-in: default output stays the token stream affected.sh parses.
+        boolean withModule = opts.containsKey("with-module");
         Class.forName("org.sqlite.JDBC");
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db)) {
             requireCurrentFormat(c, db);
@@ -1912,7 +2034,7 @@ public class TestGraph {
                 // register any key at runtime, so its tests run for EVERY
                 // --property lookup (the wildcard is global, not per key).
                 addPropertyImpact(c, tests, "*");
-                emit(tests, csv, "Property: " + key);
+                emit(idx, tests, csv, withModule, "Property: " + key);
             } else if (opts.containsKey("configfile")) {
                 String path = opts.get("configfile");
                 Set<String> keys = fileKeys(c, path);
@@ -1934,7 +2056,7 @@ public class TestGraph {
                         }
                     }
                 }
-                emit(tests, csv, "Config file: " + path);
+                emit(idx, tests, csv, withModule, "Config file: " + path);
             } else if (opts.containsKey("bean")) {
                 String bean = opts.get("bean");
                 String type = bean.contains(".") ? topLevel(bean) : null;
@@ -1958,7 +2080,7 @@ public class TestGraph {
                 for (String t : types) {
                     tests.addAll(idx.impacted(t, false));
                 }
-                emit(tests, csv, "Bean: " + bean + (type == null ? " (id)" : " (type)"));
+                emit(idx, tests, csv, withModule, "Bean: " + bean + (type == null ? " (id)" : " (type)"));
             } else if (opts.containsKey("beanfile")) {
                 String path = opts.get("beanfile");
                 Set<String> types = new TreeSet<>();
@@ -1976,7 +2098,7 @@ public class TestGraph {
                 for (String t : types) {
                     tests.addAll(idx.impacted(t, false));
                 }
-                emit(tests, csv, "Bean file: " + path);
+                emit(idx, tests, csv, withModule, "Bean file: " + path);
             } else {
                 String file = require(opts, "file");
                 String fqcn = pathToFqcn(file);
@@ -1986,20 +2108,42 @@ public class TestGraph {
                     System.exit(1);
                 }
                 tests.addAll(idx.impacted(fqcn, false));
-                emit(tests, csv, "Changed class: " + fqcn);
+                emit(idx, tests, csv, withModule, "Changed class: " + fqcn);
             }
         }
     }
 
-    private static void emit(Set<String> tests, boolean csv, String label) {
+    /**
+     * Prints one selection. With {@code --with-module} every test line becomes
+     * {@code <module><TAB><test>} (one line per owning module; {@code -} when the
+     * index has no module identity, i.e. it predates {@code test_modules}). The
+     * default output is unchanged: affected.sh parses it as a token stream.
+     */
+    private static void emit(Index idx, Set<String> tests, boolean csv,
+                             boolean withModule, String label) throws SQLException {
+        Map<String, List<String>> modules = withModule ? idx.modules() : Map.of();
         if (csv) {
-            tests.forEach(System.out::println);
+            for (String t : tests) printTest(t, modules, withModule, "");
             return;
         }
         System.out.println(label);
         System.out.println("Tests to re-run (" + tests.size() + "):");
         if (tests.isEmpty()) System.out.println("  (none)");
-        else tests.forEach(t -> System.out.println("  " + t));
+        else for (String t : tests) printTest(t, modules, withModule, "  ");
+    }
+
+    private static void printTest(String test, Map<String, List<String>> modules,
+                                  boolean withModule, String indent) {
+        if (!withModule) {
+            System.out.println(indent + test);
+            return;
+        }
+        List<String> owners = modules.get(ownerClassOf(test));
+        if (owners == null || owners.isEmpty()) {
+            System.out.println(indent + "-\t" + test);
+        } else {
+            for (String m : owners) System.out.println(indent + m + "\t" + test);
+        }
     }
 
     private static Set<String> fileKeys(Connection c, String path) throws Exception {
@@ -2132,6 +2276,13 @@ public class TestGraph {
      * collide by concatenation. meta is excluded (it stores this hash, and
      * source_commit must not change it). Identical content gives an identical
      * hash regardless of insertion order or SQLite file layout.
+     *
+     * <p>The hash is an opaque identity token: readers never recompute it to
+     * check the index, they only compare it with the plan's recorded value. It
+     * therefore changes across tool versions for identical selection content
+     * whenever an optional table is added to {@link #HASHED_TABLES} (as
+     * {@code test_modules} does): the same tests can hash differently, which is
+     * expected and only invalidates plan/index pairings, never an index.</p>
      */
     private static String contentHash(Connection c) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -2194,6 +2345,11 @@ public class TestGraph {
         requireExistingIndex(db);
         Path perTest = opts.containsKey("per-test") ? Paths.get(opts.get("per-test")) : null;
         Path classesDir = opts.containsKey("classes") ? Paths.get(opts.get("classes")) : null;
+        // Same opt-in module tagging as `impacted`: refine is the main selector
+        // in affected.sh, so a workflow that wants (module, FQCN) rows needs it
+        // here too. Default output is unchanged.
+        boolean withModule = opts.containsKey("with-module");
+        Map<String, List<String>> modules = Map.of();
 
         boolean configMode = opts.containsKey("configfile");
         List<String> diffLines;
@@ -2284,6 +2440,7 @@ public class TestGraph {
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db)) {
             requireCurrentFormat(c, db);
             Index idx = new Index(c);
+            if (withModule) modules = idx.modules();
             // Coverage now lives inside the index (cov_data), so refinement no longer needs
             // the raw per-test .exec files or a compiled-classes directory to narrow.
             boolean haveCoverage = idx.tables().contains("cov_data");
@@ -2300,7 +2457,10 @@ public class TestGraph {
             if (!haveCoverage) {
             // No per-test exec / compiled classes: degrade to class-level union (same set as
             // `impacted --configfile`), never a false negative vs the class-level impact.
-            if (opts.containsKey("csv")) { candidates.forEach(System.out::println); return; }
+            if (opts.containsKey("csv")) {
+                for (String t : candidates) printTest(t, modules, withModule, "");
+                return;
+            }
             System.out.println("refine: " + candidateClasses.size() + " changed classes, "
                     + candidates.size() + " tests (class-level union; no per-test coverage available)");
             System.out.println("Changed classes: " + candidateClasses);
@@ -2313,7 +2473,7 @@ public class TestGraph {
             }
             System.out.println("Tests to re-run (" + candidates.size() + "):");
             if (candidates.isEmpty()) System.out.println("  (none)");
-            else candidates.forEach(t -> System.out.println("  " + t));
+            else for (String t : candidates) printTest(t, modules, withModule, "  ");
             return;
         }
 
@@ -2352,7 +2512,7 @@ public class TestGraph {
         }
 
         if (opts.containsKey("csv")) {
-            inScope.forEach(System.out::println);
+            for (String t : inScope) printTest(t, modules, withModule, "");
             return;
         }
         if (fellBack) {
@@ -2368,7 +2528,19 @@ public class TestGraph {
         if (inScope.isEmpty()) System.out.println("  (none)");
         else for (String t : inScope) {
             Set<String> m = touchedMethods.get(t);
-            System.out.println("  " + t + (m != null && !m.isEmpty() ? "  -> " + m : ""));
+            if (withModule) {
+                List<String> owners = modules.get(ownerClassOf(t));
+                if (owners == null || owners.isEmpty()) {
+                    System.out.println("  -\t" + t + (m != null && !m.isEmpty() ? "  -> " + m : ""));
+                } else {
+                    for (String mod : owners) {
+                        System.out.println("  " + mod + "\t" + t
+                                + (m != null && !m.isEmpty() ? "  -> " + m : ""));
+                    }
+                }
+            } else {
+                System.out.println("  " + t + (m != null && !m.isEmpty() ? "  -> " + m : ""));
+            }
         }
     }
 
@@ -2661,6 +2833,11 @@ public class TestGraph {
         Set<List<String>> beanDecls = new LinkedHashSet<>();
         Set<List<String>> configConsumers = new LinkedHashSet<>();
         Set<List<String>> reflectionSites = new LinkedHashSet<>();
+        // Module identity (test class -> module) is optional input metadata:
+        // shards built before test_modules existed contribute none, and the
+        // output keeps the table only when at least one input had it.
+        Set<List<String>> testModules = new LinkedHashSet<>();
+        boolean anyModules = false;
         boolean anyReflection = false;
 
         Class.forName("org.sqlite.JDBC");
@@ -2717,6 +2894,11 @@ public class TestGraph {
                     for (String[] r : readDb(sc, "SELECT owner, kind, target FROM reflection_sites"))
                         reflectionSites.add(Arrays.asList(r));
                 }
+                if (hasTable(sc, "test_modules")) {
+                    anyModules = true;
+                    for (String[] r : readDb(sc, "SELECT test, module FROM test_modules"))
+                        testModules.add(Arrays.asList(r));
+                }
                 Map<Integer, String> ln = new HashMap<>();
                 localNames.add(ln);
                 if (!hasTable(sc, "cov_data")) continue;
@@ -2739,6 +2921,11 @@ public class TestGraph {
                     System.out.println("aggregate: pruned " + dropped
                             + " stale test key(s) with no compiled class");
                 }
+                // Module identity follows the same pruning: a class that no
+                // longer compiles must not survive in test_modules either.
+                Set<String> liveClasses = new HashSet<>();
+                for (String t : allTests) liveClasses.add(ownerClassOf(t));
+                testModules.removeIf(r -> !liveClasses.contains(r.get(0)));
             }
 
             // global test ids, assigned in name order so per-class deltas stay >= 0
@@ -2781,7 +2968,7 @@ public class TestGraph {
                 c.setAutoCommit(false);
                 String[] drops = {"class_refs", "test_covers", "impact", "cov_test", "cov_class", "cov_data",
                         "property_refs", "bean_refs", "config_keys", "bean_decls", "property_impact",
-                        "config_consumers", "reflection_sites", "meta"};
+                        "config_consumers", "reflection_sites", "test_modules", "meta"};
                 for (String t : drops) c.createStatement().execute("DROP TABLE IF EXISTS " + t);
                 c.createStatement().execute("CREATE TABLE class_refs(from_c TEXT, to_c TEXT, kind TEXT)");
                 c.createStatement().execute("CREATE TABLE cov_test(id INTEGER PRIMARY KEY, name TEXT)");
@@ -2799,6 +2986,10 @@ public class TestGraph {
             if (anyReflection) {
                 c.createStatement().execute(
                         "CREATE TABLE reflection_sites(owner TEXT, kind TEXT, target TEXT)");
+            }
+            if (anyModules) {
+                c.createStatement().execute(
+                        "CREATE TABLE test_modules(test TEXT, module TEXT)");
             }
             c.createStatement().execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)");
                 try (PreparedStatement ps1 = c.prepareStatement("INSERT INTO class_refs VALUES (?,?,?)");
@@ -2877,6 +3068,17 @@ public class TestGraph {
                                 ps11.addBatch();
                             }
                             ps11.executeBatch();
+                        }
+                    }
+                    if (anyModules) {
+                        try (PreparedStatement psM = c.prepareStatement(
+                                "INSERT INTO test_modules VALUES (?,?)")) {
+                            for (List<String> r : testModules) {
+                                psM.setString(1, r.get(0));
+                                psM.setString(2, r.get(1));
+                                psM.addBatch();
+                            }
+                            psM.executeBatch();
                         }
                     }
                 }
@@ -3083,10 +3285,12 @@ public class TestGraph {
         System.out.println("  static      --module <dir> [--out edges.tsv]");
         System.out.println("  reflection  --module <dir> [--out reflection_sites.tsv]");
         System.out.println("  config      --module <dir> [--out dir] [--root <repo>]");
-        System.out.println("  build       --module <dir> [--per-test dir] [--edges file] [--config dir] [--db file] [--source-commit <sha>]");
+        System.out.println("  build       --module <dir> [--module-name <id>] [--per-test dir] [--edges file] [--config dir] [--db file] [--source-commit <sha>]");
         System.out.println("  impacted    --db <file> (--file <src|fqcn> | --property <key> |");
         System.out.println("                          --configfile <path> | --bean <type|id> | --beanfile <path>)");
+        System.out.println("                          [--csv] [--with-module]");
         System.out.println("  refine      --db <file> (--diff <file|-> | --base <ref> [--head <ref>]) [--classes <dir>]");
+        System.out.println("                          [--csv] [--with-module]   (module<TAB>test; module '-' when the index has none)");
         System.out.println("  validate    --module <dir> [--per-test dir] [--db file]");
         System.out.println("  reflection-resolve --db <file>   (reads changed FQCNs on stdin)");
         System.out.println("  aggregate   --out <file> --db <m1> [--db2 <m2> ...] [--test-classes <dirs>]");
