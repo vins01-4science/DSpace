@@ -113,7 +113,7 @@ if [ -n "$UNION_BASE_SHA" ]; then
     exit 1
   fi
   # Deduplicated union: a path listed by either range is analyzed exactly once.
-  DIFF_LIST="$(printf '%s\n%s\n' "$DIFF_LIST" "$UNION_LIST" | sed '/^[[:space:]]*$/d' | sort -u)"
+  DIFF_LIST="$(printf '%s\n%s\n' "$DIFF_LIST" "$UNION_LIST" | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u)"
 fi
 mapfile -t FILES <<< "$DIFF_LIST"
 
@@ -136,7 +136,7 @@ declare -A ALL=()
 # `Class.method`, but a changed test's own class has no method attached, so it
 # must NOT go through the method-stripping below (F3: stripping the last segment
 # of a bare FQCN reduced `...NewFeatureTest` to its package and the new test
-# never ran). A file may also appear in ALL via the lookup; sort -u dedupes.
+# never ran). A file may also appear in ALL via the lookup; LC_ALL=C sort -u dedupes.
 declare -A TESTFILE=()
 # Every changed/added Java class (main or test), used only for the reflection
 # safety net below (ASM phase 0): a changed class that is a reflection hub — or a
@@ -339,15 +339,23 @@ add_class() {
     UT+=("$simple"); UT_FQCN+=("$fqcn")
   fi
 }
-# add_lookup_line <token>: test-graph lookup output. Its contract is
-# Class.method, so exactly the method segment is stripped. A token whose last
-# segment does not start lowercase (a bare class or a nested class) violates
-# that contract: keep it whole, because stripping it would reduce the class to
-# its package and the test would silently never run (F3). Ambiguity is
+# add_lookup_line <token>: test-graph lookup output. Per-test coverage keys are
+# Class.method__<digits> (PerTestCoverage.execFileName) and DSpace test methods
+# can start uppercase (e.g. CollectionHarvestSettingsControllerIT.GetThing__1),
+# so the __N suffix identifies the method segment regardless of case. Legacy
+# Class.method keys without __N still strip when the method starts lowercase.
+# A bare class or nested class stays whole: stripping it would reduce the class
+# to its package and the test would silently never run (F3). Ambiguity is
 # resolved toward keeping the token, never toward losing a test.
 add_lookup_line() {
-  local t="$1"
-  if [[ "${t##*.}" =~ ^[a-z] ]]; then add_class "${t%.*}"; else add_class "$t"; fi
+  local t="$1" last="${1##*.}"
+  if [[ "$t" == *.* && "$last" =~ __[0-9]+$ ]]; then
+    add_class "${t%.*}"
+  elif [[ "$t" == *.* && "$last" =~ ^[a-z] ]]; then
+    add_class "${t%.*}"
+  else
+    add_class "$t"
+  fi
 }
 # Changed test files are bare FQCNs and must NEVER be stripped (F3): they go
 # through add_class directly, not through add_lookup_line.
@@ -358,10 +366,10 @@ for c in "${!TESTFILE[@]}"; do add_class "$c";       done
 : > "$OUT_DIR/it.csv"
 : > "$OUT_DIR/ut-fqcn.csv"
 : > "$OUT_DIR/it-fqcn.csv"
-if ((${#UT[@]}));      then printf '%s\n' "${UT[@]}"      | sort -u | paste -sd, - > "$OUT_DIR/ut.csv";      fi
-if ((${#IT[@]}));      then printf '%s\n' "${IT[@]}"      | sort -u | paste -sd, - > "$OUT_DIR/it.csv";      fi
-if ((${#UT_FQCN[@]})); then printf '%s\n' "${UT_FQCN[@]}" | sort -u | paste -sd, - > "$OUT_DIR/ut-fqcn.csv"; fi
-if ((${#IT_FQCN[@]})); then printf '%s\n' "${IT_FQCN[@]}" | sort -u | paste -sd, - > "$OUT_DIR/it-fqcn.csv"; fi
+if ((${#UT[@]}));      then printf '%s\n' "${UT[@]}"      | LC_ALL=C sort -u | paste -sd, - > "$OUT_DIR/ut.csv";      fi
+if ((${#IT[@]}));      then printf '%s\n' "${IT[@]}"      | LC_ALL=C sort -u | paste -sd, - > "$OUT_DIR/it.csv";      fi
+if ((${#UT_FQCN[@]})); then printf '%s\n' "${UT_FQCN[@]}" | LC_ALL=C sort -u | paste -sd, - > "$OUT_DIR/ut-fqcn.csv"; fi
+if ((${#IT_FQCN[@]})); then printf '%s\n' "${IT_FQCN[@]}" | LC_ALL=C sort -u | paste -sd, - > "$OUT_DIR/it-fqcn.csv"; fi
 
 echo "affected: ${#ALL[@]} tests (UT=$(< "$OUT_DIR/ut.csv" tr ',' '\n' | grep -c .) IT=$(< "$OUT_DIR/it.csv" tr ',' '\n' | grep -c .))"
 echo "  UT_CSV : $(cat "$OUT_DIR/ut.csv")"
