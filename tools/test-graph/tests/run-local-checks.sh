@@ -774,6 +774,72 @@ PY
 }
 
 # ---------------------------------------------------------------------------
+# TOOLMOD - selected tools/test-graph tests run with the standalone pom
+# tools/test-graph is not a module of the root DSpace reactor, so its selected
+# tests must be executed via `-f tools/test-graph/pom.xml` for S4 to find the
+# reports. Extracts the workflow block and pins mixed sidecars, DSpace-only
+# sidecars, and absent sidecars.
+# ---------------------------------------------------------------------------
+extract_toolmod_body() {
+  awk '
+    /# >>> TOOLMOD: standalone tooling tests/ { f=1; next }
+    /# <<< TOOLMOD: standalone tooling tests/ { exit }
+    f { print }
+  ' "$AFFECTED_YML"
+}
+toolmod() {
+  local ok=1 body d out rc
+  body="$(extract_toolmod_body)"
+  if [ -z "$body" ]; then fail "TOOLMOD could not extract block"; return; fi
+  printf '%s\n' "$body" | bash -n || { echo "  TOOLMOD block is not valid bash"; ok=0; }
+
+  d="$(newtmp)"
+  mkdir -p "$d/target/test-graph/affected"
+  local retries='-Dsurefire.rerunFailingTestsCount=2 -Dfailsafe.rerunFailingTestsCount=2'
+  run_block() {
+    ( cd "$d" || exit 1
+      mvn() { printf 'MVN %s\n' "$*"; }
+      FLAKY_RETRIES="$retries"
+      eval "$body" )
+  }
+
+  # Mixed UT/IT sidecars: keep only org.dspace.testgraph.*, sorted and unique.
+  printf 'org.dspace.addition.AdditionTest,org.dspace.testgraph.ZTest,org.dspace.testgraph.ATest' \
+    > "$d/target/test-graph/affected/ut-fqcn.csv"
+  printf 'org.dspace.testgraph.ZTest,org.dspace.testgraph.ITTest\n' \
+    > "$d/target/test-graph/affected/it-fqcn.csv"
+  out="$(run_block 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qxF \
+     "MVN -B -V -f tools/test-graph/pom.xml test -Dtest=org.dspace.testgraph.ATest,org.dspace.testgraph.ITTest,org.dspace.testgraph.ZTest $retries"; then
+    :
+  else
+    echo "  TOOLMOD mixed sidecars wrong (rc=$rc): $out"; ok=0
+  fi
+
+  # DSpace-only selection: no standalone tooling Maven run.
+  printf 'org.dspace.addition.AdditionTest\n' > "$d/target/test-graph/affected/ut-fqcn.csv"
+  : > "$d/target/test-graph/affected/it-fqcn.csv"
+  out="$(run_block 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q '^MVN'; then
+    :
+  else
+    echo "  TOOLMOD DSpace-only should not invoke tooling mvn (rc=$rc): $out"; ok=0
+  fi
+
+  # Missing sidecars: skip cleanly without invoking Maven.
+  rm -rf "$d/target"
+  out="$(run_block 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q '^MVN'; then
+    :
+  else
+    echo "  TOOLMOD missing sidecars wrong (rc=$rc): $out"; ok=0
+  fi
+
+  if [ "$ok" -eq 1 ]; then pass "TOOLMOD standalone tools/test-graph tests are executed for S4"
+  else fail "TOOLMOD standalone tooling tests"; fi
+}
+
+# ---------------------------------------------------------------------------
 # SQL - a changed .sql file forces the full reactor
 # A migration in one module can break ITs of a module that never appears in the
 # diff, so .sql must never ride the touched-module arm. Runs the real
@@ -1347,6 +1413,7 @@ s4
 s10
 s9
 ac01
+toolmod
 sqlforce
 ac02
 m6prov

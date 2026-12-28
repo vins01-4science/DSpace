@@ -564,6 +564,25 @@ jobs:
           fi
           # <<< AC01: legacy decision body
 
+          # >>> TOOLMOD: standalone tooling tests
+          # tools/test-graph is a standalone Maven project, NOT a module of the
+          # root DSpace reactor. A tools/ change triggers the full-reactor arm
+          # above, but affected.sh still selects tooling test classes; run them
+          # with their own pom so the S4 report guard below sees the reports.
+          TOOL_TESTS=""
+          for sidecar in target/test-graph/affected/ut-fqcn.csv \
+                         target/test-graph/affected/it-fqcn.csv; do
+            [ -f "$sidecar" ] || continue
+            TOOL_TESTS+="$(tr ',' '\n' < "$sidecar" | grep '^org\.dspace\.testgraph\.' || true)"$'\n'
+          done
+          TOOL_TESTS="$(printf '%s' "$TOOL_TESTS" | grep -v '^[[:space:]]*$' | sort -u | paste -sd, - || true)"
+          if [ -n "$TOOL_TESTS" ]; then
+            echo "Running standalone tools/test-graph tests: $TOOL_TESTS"
+            mvn -B -V -f tools/test-graph/pom.xml test -Dtest="$TOOL_TESTS" \
+              $FLAKY_RETRIES
+          fi
+          # <<< TOOLMOD: standalone tooling tests
+
           # >>> S3: zero-report backstop
           # The computed lists can name stale/renamed classes, and
           # -DfailIfNoTests=false would otherwise report green with zero tests.
