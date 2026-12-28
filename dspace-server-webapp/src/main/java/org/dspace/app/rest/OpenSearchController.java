@@ -13,6 +13,7 @@ import static org.dspace.app.rest.utils.HttpHeadersInitializer.CONTENT_DISPOSITI
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import javax.xml.transform.Transformer;
 import javax.xml.transform.TransformerException;
 import javax.xml.transform.dom.DOMSource;
@@ -154,7 +155,8 @@ public class OpenSearchController {
                 IndexableObject scope = scopeResolver.resolveScope(context, dsoObject);
                 Sort pageSort = sort == null || sortDirection == null
                         ? Sort.unsorted()
-                        : Sort.by(new Sort.Order(Sort.Direction.fromString(sortDirection), sort));
+                        : Sort.by(new Sort.Order(
+                                Sort.Direction.fromString(sortDirection.toUpperCase(Locale.ROOT)), sort));
                 // TODO count can't be < 1 so I put an arbitrary number
                 Pageable page = PageRequest.of(start, count > 0 ? count : 10, pageSort);
                 queryArgs = restDiscoverQueryBuilder.buildQuery(context, scope,
@@ -184,7 +186,7 @@ public class OpenSearchController {
                                         .toSortFieldIndex(sortFieldConfiguration.getMetadataField(),
                                                 sortFieldConfiguration.getType());
 
-                                if (sortDirection != null && sortDirection.equals("DESC")) {
+                                if (sortDirection != null && sortDirection.equalsIgnoreCase("DESC")) {
                                     queryArgs.setSortField(sortField, SORT_ORDER.desc);
                                 } else {
                                     queryArgs.setSortField(sortField, SORT_ORDER.asc);
