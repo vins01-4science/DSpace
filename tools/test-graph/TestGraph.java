@@ -1534,14 +1534,24 @@ public class TestGraph {
 
     /**
      * Owning class of a test key, keeping a bare class name whole: a per-test
-     * key is {@code Class.method} (the method starts lowercase), while a caller
-     * may also pass a bare {@code Class} or a nested {@code Outer$Inner}. This
-     * mirrors affected.sh's add_lookup_line rule so a class is never reduced to
-     * its package.
+     * key is {@code Class.method__<digits>} (the method name may start
+     * uppercase), or a legacy {@code Class.method} with a lowercase method.
+     * A caller may also pass a bare {@code Class} or a nested
+     * {@code Outer$Inner}. This mirrors affected.sh's add_lookup_line rule so a
+     * class is never reduced to its package.
      */
     private static String ownerClassOf(String key) {
         int i = key.lastIndexOf('.');
-        if (i > 0 && Character.isLowerCase(key.charAt(i + 1))) return key.substring(0, i);
+        if (i <= 0) return key;
+        String tail = key.substring(i + 1);
+        int sep = tail.lastIndexOf("__");
+        boolean invocation = sep > 0 && sep + 2 < tail.length();
+        if (invocation) {
+            for (int j = sep + 2; j < tail.length(); j++) {
+                if (!Character.isDigit(tail.charAt(j))) { invocation = false; break; }
+            }
+        }
+        if (invocation || Character.isLowerCase(tail.charAt(0))) return key.substring(0, i);
         return key;
     }
 
