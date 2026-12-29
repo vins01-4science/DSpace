@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Collect per-class Integration Test durations from Failsafe XML reports."""
+"""Collect per-class Integration Test durations from Failsafe XML reports.
+
+Also records the measured Maven step duration when available, so later planner
+runs can calibrate per-shard overhead from historical ``step_time - test_time``.
+"""
 
 from __future__ import annotations
 
@@ -44,15 +48,43 @@ def collect(reports_root: Path) -> dict[str, float]:
     return timings
 
 
+def read_seconds(path: Path | None) -> float | None:
+    if path is None:
+        return None
+    try:
+        value = float(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError) as exc:
+        print(f"warning: ignoring unreadable seconds file {path}: {exc}", file=sys.stderr)
+        return None
+    return value if value >= 0 else None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reports-root", type=Path, default=Path("."))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--maven-seconds-file",
+        type=Path,
+        default=None,
+        help="File containing the measured Maven test step duration in seconds",
+    )
     args = parser.parse_args()
 
     timings = collect(args.reports_root.resolve())
+    test_seconds = round(sum(timings.values()), 3)
+    modules = sorted({key.split("::", 1)[0] for key in timings})
+    payload: dict[str, object] = {
+        "source": "failsafe-xml",
+        "timings": timings,
+        "test_seconds": test_seconds,
+        "modules": modules,
+    }
+    maven_seconds = read_seconds(args.maven_seconds_file)
+    if maven_seconds is not None:
+        payload["maven_seconds"] = round(maven_seconds, 3)
+        payload["overhead_seconds"] = round(max(0.0, maven_seconds - test_seconds), 3)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"source": "failsafe-xml", "timings": timings}
     args.output.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"Collected {len(timings)} class/module timings into {args.output}")
     return 0
